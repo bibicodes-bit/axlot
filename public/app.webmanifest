@@ -1,7 +1,7 @@
 {
  "name": "Axlot",
  "short_name": "Axlot",
- "description": "Smarter loss harvesting. Evidence before action.",
+ "description": "Smart loss harvesting. Evidence before action.",
  "start_url": "/",
  "display": "standalone",
  "background_color": "#edf4f3",
