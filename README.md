@@ -40,7 +40,7 @@ Say you bought a token for $1,000 and it's now worth $600. You're down $400, but
 | Doing it without a mistake | Puts the sell and rebuy in one transaction, so you're never left halfway |
 | Staying in charge | Shows you everything first. Nothing happens without your signature |
 
-What it won't do is tell you how your country treats the loss. That's a question for someone qualified.
+What it can't do yet is tell you how your country treats the loss, because it doesn't include tax laws. For now, that's a question for someone qualified.
 
 ## Why I built this
 
@@ -175,7 +175,7 @@ To give it a home on your own Sprite, follow [docs/FLY.md](docs/FLY.md).
 
 ## Please read this bit
 
-Axlot isn't tax advice. It shows a *potential* loss before any tax rules. It doesn't know your country's rules, and in some places buying the same thing straight back can stop a loss from counting. Ask someone qualified before you rely on it. When Axlot sells your oldest purchases first, that's its own bookkeeping, not a tax method.
+Axlot isn't tax advice. It shows a *potential* loss before any tax rules. It doesn't include any country's tax laws yet, and in some places buying the same thing straight back can stop a loss from counting. Ask someone qualified before you rely on it. When Axlot sells your oldest purchases first, that's its own bookkeeping, not a tax method.
 
 ## Under the hood
 
