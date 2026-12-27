@@ -1,0 +1,18 @@
+{
+  "name": "axlot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A personal agent that checks whether a Solana loss-harvest is backed by evidence and worth doing.",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "scan": "node src/worker.ts scan",
+    "demo": "node src/worker.ts demo-reset",
+    "backup": "node src/worker.ts backup",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": { "@solana/web3.js": "^1.98.0" },
+  "devDependencies": { "@types/node": "^24.0.0", "typescript": "^5.9.0" }
+}

@@ -1,0 +1,7 @@
+{"rules":[
+  {"domain":"api.mainnet-beta.solana.com","action":"allow"},
+  {"domain":"api.dexscreener.com","action":"allow","methods":["GET"]},
+  {"domain":"api.exchange.coinbase.com","action":"allow","methods":["GET"]},
+  {"domain":"api.geckoterminal.com","action":"allow","methods":["GET"]},
+  {"include":"package-registries"}
+]}

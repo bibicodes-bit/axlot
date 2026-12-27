@@ -1,0 +1,32 @@
+{
+ "name": "Axlot",
+ "short_name": "Axlot",
+ "description": "Smarter loss harvesting. Evidence before action.",
+ "start_url": "/",
+ "display": "standalone",
+ "background_color": "#edf4f3",
+ "theme_color": "#edf4f3",
+ "icons": [
+  {
+   "src": "/icon.svg",
+   "sizes": "any",
+   "type": "image/svg+xml"
+  },
+  {
+   "src": "/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "/icon-maskable.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
