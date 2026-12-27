@@ -173,6 +173,18 @@ To give it a home on your own Sprite, follow [docs/FLY.md](docs/FLY.md).
 - **You get back slightly fewer tokens,** plus a little USDC, because the rebuy spends only what the sale guarantees.
 - **Some wallets won't work for signing.** If a wallet changes the transaction before you sign, Axlot rejects it.
 
+## What's next
+
+None of this is built yet. It's roughly the order I'd like to do it in.
+
+1. **A first real harvest.** One small trade, signed by a real person in their own wallet, with the result written up here whether it goes well or not.
+2. **A heads-up for your country.** You'd pick where you live, and Axlot would warn you if buying straight back could stop the loss from counting. It would link to the official rule and show when it was last checked. One country at a time, each reviewed by someone qualified. It would warn you, not work out what you owe.
+3. **Telling Axlot what you paid.** For tokens that came from an exchange or a friend, you could enter the cost yourself. It would always be marked as your number, never as proven.
+4. **Finding older costs.** Past prices for most tokens only go back about six months today. I'd like to reach further, and faster.
+5. **Room for more visitors.** Right now the public check handles one wallet at a time.
+
+What won't change: it won't hold your keys, it won't trade by itself, and "no" will still be a good answer.
+
 ## Please read this bit
 
 Axlot isn't tax advice. It shows a *potential* loss before any tax rules. It doesn't include any country's tax laws yet, and in some places buying the same thing straight back can stop a loss from counting. Ask someone qualified before you rely on it. When Axlot sells your oldest purchases first, that's its own bookkeeping, not a tax method.
