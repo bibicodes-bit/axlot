@@ -49,6 +49,17 @@ scripts/sprite.sh public      # opens the public page only
 
 The private page is at `https://app--axlot--default--YOUR-ORG.sprites.app/`. Leave it private: it shows your wallet and settings. The public page offers live, one-off checks of any address and an optional demo. It never shows your wallets, unless you publish one wallet's record in the private page's Settings. That makes its address, holdings, total cost and decisions visible to anyone.
 
+## A shorter link (optional)
+
+A Sprite's address can't be renamed. The `link` folder holds a small Fly app that passes visitors to the public page and sleeps when nobody is there. Put your own app name in `link/fly.toml` and your Sprite's address in `link/Caddyfile`, then:
+
+```sh
+fly apps create YOUR-APP-NAME
+cd link && fly deploy --ha=false
+```
+
+The Sprite's spend limit doesn't cover this app.
+
 ## Network policy
 
 `scripts/network-policy.json` allows Solana RPC, DexScreener, Coinbase, GeckoTerminal and package registries (needed by `deploy`). Everything else is blocked, including direct calls to Jupiter and Deepgram, which must use the gateway.

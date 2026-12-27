@@ -2,6 +2,8 @@
 
 **The agent that knows when to leave your tokens alone.**
 
+**[Try Axlot: tryaxlot.fly.dev](https://tryaxlot.fly.dev)** (no sign-in, no wallet connection needed)
+
 ![Axlot's welcome page: "Know when not to harvest a loss", with Axlot floating in a pool](docs/images/welcome.png)
 
 You know that token. You bought it at the wrong time, it's down 40%, and you've stopped opening the app. Someone tells you to sell it, buy it straight back, and at least book the loss.
@@ -69,6 +71,8 @@ It's easy to make a hackathon project sound finished. Here's where this one hone
 I'd rather show you a "not yet" than have you find it yourself.
 
 ## Take it for a spin
+
+Open [tryaxlot.fly.dev](https://tryaxlot.fly.dev). If nobody has visited for a while, give it a few seconds to wake up.
 
 **Start with the demo,** because it shows everything:
 
@@ -200,6 +204,7 @@ TypeScript on Node, SQLite, and a plain JavaScript front end. One runtime depend
 | `src` | Checks, jobs, transactions, storage and the server |
 | `public` | What you see |
 | `scripts` | Getting it onto a Sprite |
+| `link` | A tiny Fly app that gives the Sprite's public page a shorter address |
 
 More: [how it's built](docs/ARCHITECTURE.md) · [Fly.io setup](docs/FLY.md) · [demo script](docs/DEMO.md)
 

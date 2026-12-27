@@ -1,0 +1,13 @@
+{
+	admin off
+	auto_https off
+}
+:8080 {
+	reverse_proxy https://axlot-caha6.sprites.app {
+		header_up Host {upstream_hostport}
+	}
+	handle_errors {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "Axlot is waking up. Please refresh in a few seconds." 503
+	}
+}
