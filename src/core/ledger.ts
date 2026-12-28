@@ -7,7 +7,7 @@
 // states the balance before and after; if "before" doesn't equal the previous
 // "after", a transaction is missing and the holding can't be relied on.
 import { SOL, STABLES, isCash } from './types.ts';
-import type { Disposal, HoldingEvidence, Issue, Lot, NormTx, TokenBalance, TxKind, UsdQuote } from './types.ts';
+import type { Disposal, HoldingEvidence, Issue, Lot, NormTx, StatedCost, TokenBalance, TxKind, UsdQuote } from './types.ts';
 import { ONE, usdValue } from './decimal.ts';
 
 /** A small SOL movement beside a token-for-token swap is a tip or rent, not a third asset. */
@@ -177,14 +177,41 @@ export function buildLedger(input: LedgerInput): HoldingEvidence[] {
       const unsupported = accts.find((a) => a.restriction)?.restriction;
       if (unsupported) found.unshift({ code: 'token_2022', blocking: true, message: unsupported });
       const blocked = found.some((i) => i.blocking);
+      const sent = held.filter((l) => l.origin === 'transfer_in').length;
+      // True when every token is traced and only its price is missing. A balance from before the first transaction found, or from a missing one, isn't traced.
+      const traced = unknown.length > 0 && found.every((i) => !i.blocking || i.code === 'unknown_cost') && unknown.every((l) => l.origin !== 'opening_balance' && l.origin !== 'gap');
       out.push({
         wallet, mint, decimals: accts[0]!.decimals, balanceRaw, lots: held, disposals: disposals.get(k) ?? [], issues: found,
+        arrived: !traced || sent === 0 ? null : sent === held.length ? 'all' : 'part',
+        askRaw: !blocked || unsupported ? null : traced ? unknown.reduce((s, l) => s + l.remainingRaw, 0n) : balanceRaw,
         level: unsupported ? 'unsupported' : blocked ? 'incomplete' : held.every((l) => l.costConfidence === 'verified') ? 'verified' : 'estimated',
         costUsd: blocked ? null : held.reduce((s, l) => s + (l.costUsd! * l.remainingRaw) / l.originalRaw, 0n),
       });
     }
   }
   return out;
+}
+
+/** Fills the unknown costs with the owner's number. It only counts for the exact amount it was given for, and never replaces a proven cost. */
+export function withStated(e: HoldingEvidence, s: StatedCost | null): HoldingEvidence {
+  if (!s || e.askRaw == null) return e;
+  const issues = e.issues.filter((i) => i.code !== 'stated_cost' && i.code !== 'stated_stale');
+  if (s.raw !== e.askRaw) return { ...e, issues: [{ code: 'stated_stale', blocking: true, message: 'The amount has changed since you said what you paid, so your number was set aside.' }, ...issues] };
+  let rawLeft = s.raw, usdLeft = s.usd;
+  const source = "The cost you entered. Axlot can't verify it", open = e.lots.filter((l) => l.costUsd === null || l.costConfidence === 'stated');
+  // If the purchases found don't explain the balance, the number covers all of it and replaces them.
+  const traced = issues.every((i) => !i.blocking || i.code === 'unknown_cost') && open.reduce((t, l) => t + l.remainingRaw, 0n) === s.raw;
+  const lots: Lot[] = !traced ? [{ id: 'stated', mint: e.mint, decimals: e.decimals, signature: '', blockTime: null, origin: 'unsupported', originalRaw: s.raw, remainingRaw: s.raw, costUsd: s.usd, costConfidence: 'stated', costSource: source, feeLamports: 0n }] : e.lots.map((l): Lot => {
+    if (l.costUsd !== null && l.costConfidence !== 'stated') return l;
+    // Split by amount. The last piece takes what rounding leaves, so the total is exact.
+    const usd = (usdLeft * l.remainingRaw) / rawLeft;
+    rawLeft -= l.remainingRaw; usdLeft -= usd;
+    return { ...l, originalRaw: l.remainingRaw, costUsd: usd, costConfidence: 'stated', costSource: source };
+  });
+  return {
+    ...e, lots, level: 'stated', costUsd: lots.reduce((t, l) => t + (l.costUsd! * l.remainingRaw) / l.originalRaw, 0n),
+    issues: [...issues.filter((i) => !i.blocking), { code: 'stated_cost', blocking: false, message: "This uses a cost you entered. Axlot can't verify it, so the loss is only as good as that number." }],
+  };
 }
 
 /** Slot order. Within a slot, prefer the transaction whose "before" balances match. */

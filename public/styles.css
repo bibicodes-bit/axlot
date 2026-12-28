@@ -207,3 +207,24 @@ html[data-theme=dark] .switch button[aria-pressed=true]{background:#35565c;box-s
 html[data-theme=dark] dialog{border:1px solid var(--line)}
 @media(max-width:760px){body:not(.landing) #theme{display:none}.landing #theme{margin-left:auto}}
 .landing #theme{margin-block:-8px}
+
+.sent{margin-top:36px}
+.sent .sub{margin-bottom:16px}
+.list.short>li{grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:14px 22px}
+.answer{margin:18px 0 6px;font-size:18px;font-weight:640}
+#answer .kv{margin:16px 0}
+@media (max-width:759px){.list>li.mine .ver{grid-column:1/-1;grid-row:2;justify-self:start}.list.short>li{padding:14px 16px;gap:10px}.list.short .btn{font-size:14px;padding:8px 12px}}
+.list.short .num{white-space:normal}
+.list .m .btn{position:relative;z-index:1;margin-top:10px;font-size:14px;padding:7px 13px;min-height:40px}
+.change ul{margin:10px 0 0;padding-left:20px;font-size:15px;color:var(--soft)}
+.change li+li{margin-top:6px}
+.change .k{margin-top:8px;font-size:14px}
+.panel.change{margin-top:28px;max-width:74ch}
+.list details.change{grid-column:2/-1;position:relative;z-index:1}
+.list .change summary{cursor:pointer;font-size:14px;font-weight:600;color:var(--gill);width:fit-content;padding:4px 0}
+.unit.wide1{grid-template-columns:1fr}
+@media (max-width:759px){.list details.change{grid-column:1/-1}}
+.f.mail{grid-template-columns:1fr}
+.f.mail .unit{grid-column:1;grid-row:auto;max-width:420px;margin:6px 0}
+#messages .k{margin:14px 0 18px}
+.score+.dim{margin-top:14px}

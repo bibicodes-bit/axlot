@@ -25,7 +25,8 @@ export interface NormTx {
   harvest?: { mint: string; soldRaw: bigint; rebuySpendUsdcRaw: bigint } | undefined;
 }
 
-export type CostConfidence = 'verified' | 'estimated' | 'unknown';
+/** "stated" is the owner's own number. It is never treated as proof. */
+export type CostConfidence = 'verified' | 'estimated' | 'stated' | 'unknown';
 export interface Lot {
   id: string;
   mint: string;
@@ -43,7 +44,7 @@ export interface Lot {
 export interface Disposal { mint: string; signature: string; blockTime: number | null; raw: bigint; proceedsUsd: bigint | null; costUsd: bigint | null; kind: 'swap' | 'harvest' }
 
 export interface Issue { code: string; blocking: boolean; message: string; signature?: string }
-export type EvidenceLevel = 'verified' | 'estimated' | 'incomplete' | 'unsupported';
+export type EvidenceLevel = 'verified' | 'estimated' | 'stated' | 'incomplete' | 'unsupported';
 
 export interface HoldingEvidence {
   wallet: string;
@@ -55,7 +56,13 @@ export interface HoldingEvidence {
   disposals: Disposal[];
   costUsd: bigint | null;
   issues: Issue[];
+  /** Whether all or some of the balance came by transfer, with no purchase in sight. */
+  arrived?: 'all' | 'part' | null;
+  /** The amount with no proven cost, which the owner may state. The whole balance when its history doesn't add up. */
+  askRaw?: bigint | null;
 }
+/** What the owner says they paid, in total, for exactly this many tokens. */
+export interface StatedCost { raw: bigint; usd: bigint }
 
 export interface TokenBalance { account: string; mint: string; decimals: number; raw: bigint; program: string; /** Why this token's own rules make a harvest unsafe, if they do. */ restriction?: string | null }
 export interface UsdQuote { usd: bigint; source: string; confidence: 'verified' | 'estimated' }

@@ -54,7 +54,7 @@ And yes, it's a pink axolotl in a pool. Bad news about your tokens is easier to 
 
 ## What's real so far
 
-It's easy to make a hackathon project sound finished. Here's where this one honestly stands, as of December 27, 2026.
+It's easy to make a hackathon project sound finished. Here's where this one honestly stands, as of December 28, 2026.
 
 | | |
 |---|---|
@@ -62,9 +62,11 @@ It's easy to make a hackathon project sound finished. Here's where this one hone
 | Waking up by itself to check a watched wallet | Yes. The Automation woke the Sprite, checked 13 tokens in a real wallet, and declined them all |
 | Learning from that wallet | Yes. Three tokens had been bought in "gasless" swaps, which Axlot couldn't read. After a fix, a check I started by hand found their cost. All three were in profit, so the answer was still no |
 | Trying wallets it had never seen | Yes, before that fix. It fully checked 7 public wallets holding 16 tokens and found nothing worth harvesting: 11 had incomplete purchase history, 3 had unsupported token rules, 1 had no reliable price, and 1 loss was too small |
+| Working with a cost you type in | Yes, in a quick check of that same public wallet. With a made-up cost for its Bonk, Axlot used real prices and real quotes for both swaps, and gave a full answer. The cost was a test, so the loss was too |
 | Keeping its memory through a cold restart | Yes |
 | Keys kept off the Sprite | Yes. Jupiter, Deepgram and Helius all answered through Sprites connectors |
 | Sell and rebuy in one transaction | Built, and simulated on mainnet without errors. Never signed or sent |
+| Emailing me when something changes | Built and tested with a stand-in mail service. No real email has been sent yet |
 | Scoring its own refusals | Built and tested. No real refusal has been scored yet |
 | A harvest signed by a real person | Not yet |
 
@@ -76,12 +78,12 @@ Open [tryaxlot.fly.dev](https://tryaxlot.fly.dev). If nobody has visited for a w
 
 **Start with the demo,** because it shows everything:
 
-1. Press **See the demo**, then open **KELP**. It's 40% down, and Axlot still says no. Every check is there, with the number behind it.
+1. Press **See the demo**, then open **KELP**. It's 40% down, and Axlot still says no. Every check is there, with the number behind it, along with what would change its mind.
 2. Go back and open **FJORD**, then press **Review sell and rebuy**. This one passes. You see both swaps, the most it could cost, and what you'd get back.
 3. Scroll the overview to **Was I right to say no?** Axlot marks its own homework, including the one it got wrong.
 4. Press **Read it to me** to hear the note. This one needs the Sprite.
 
-**Then try a real wallet.** Switch to **Live** and paste any public Solana address. Live is more limited for now: it takes up to two minutes, looks at up to 8 tokens and only recent transactions, and turns away wallets holding more than 200 tokens. It saves nothing and can't trade.
+**Then try a real wallet.** Switch to **Live** and paste any public Solana address. Live is more limited for now: it takes up to two minutes, looks at up to 8 tokens and only recent transactions, and turns away wallets holding more than 200 tokens. If it can't see what was paid for a token, press **Enter what you paid** and it'll work out the rest from there. It saves nothing and can't trade.
 
 ![Axlot declining a token that looks 40% down, with every check shown](docs/images/refusal.png)
 
@@ -93,13 +95,21 @@ If you want something that acts for you, Axlot will feel slow. If you want somet
 
 ## Five questions, and all five need a yes
 
-1. **Do I know what you paid?** Every transaction shows your balance before and after. Those have to link up, from your first purchase to today. One missing link and Axlot stops.
+1. **Do I know what you paid?** Every transaction shows your balance before and after. Those have to link up, from your first purchase to today. One missing link and Axlot stops. If you remember the total, you can type it in, and Axlot will carry on with that. It's always marked as your number, because Axlot can't check it.
 2. **Is the price real?** Jupiter and DexScreener have to agree within 3%, and the price has to be fresh.
 3. **Is the loss big enough to bother with?** You decide the minimum.
 4. **Could you actually trade it?** There has to be enough liquidity, with live quotes for both swaps.
 5. **Is it worth the cost?** Axlot assumes both swaps land at the worst price allowed, then looks at what's left.
 
 If it doesn't know, it says "I don't know" and leaves the token alone. The rules are fixed and tested. No language model gets a say in the numbers or the decision, because "probably fine" isn't good enough for someone else's money.
+
+A no isn't the end of it, either. Under every refusal, **What would change my mind?** gives you the figure to watch for, like "It could cost at most $82.50. It could cost $111.11 now."
+
+## It can come to you
+
+An agent you have to keep checking on isn't much of an agent. Give your private page an email address and Axlot will write when a token becomes worth reviewing, at most once a day for each token. It can also send a weekly summary: what it checked, what it turned down, and whether it was right. The same summary is on the Activity page.
+
+It's off until you save an address. Emails name tokens and amounts, but never your wallet address, and there are no links in them to click.
 
 ## Was it right to say no?
 
@@ -134,7 +144,7 @@ Axlot does a short burst of work, then nothing until the next half hour. It need
 |---|---|
 | **Sprite** | Home. The agent, the rules and the web page all run there |
 | **Automation** | The alarm clock: one check every 30 minutes, then back to sleep |
-| **Connectors** | Reach Jupiter, Deepgram and Helius while the keys stay off the Sprite |
+| **Connectors** | Reach Jupiter, Deepgram, Helius and Resend while the keys stay off the Sprite |
 | **Durable disk** | Memory: purchases, decisions and daily backups, in SQLite |
 | **Service URLs** | One page for visitors, and a separate private one for you |
 | **Checkpoints and forks** | A way back, or a copy to experiment on |
@@ -147,6 +157,7 @@ If the Sprite sleeps through a few checks, one check catches up. If a check is c
 | Jupiter `/price/v3` | Current price, and how old it is | Sprites connector |
 | Jupiter `/swap/v2/build` | Quotes and instructions for both swaps | Sprites connector |
 | Deepgram `/v1/speak` | Reading the note aloud | Sprites connector |
+| Resend `/emails` | Sending you a message, if you ask for them | Sprites connector |
 | DexScreener | A second opinion on price, plus liquidity | Public API |
 | Helius, or public Solana RPC without it | Balances, history, trial runs, sending | Sprites connector, or public API |
 | Coinbase | What SOL was worth when you bought | Public API |
@@ -170,7 +181,7 @@ To give it a home on your own Sprite, follow [docs/FLY.md](docs/FLY.md).
 
 - **Long histories take a while.** With a Helius connector, the first full check of a wallet with about 1,000 transactions took under four minutes. Without one, public Solana access allows only about one transaction a second.
 - **One visitor at a time.** In testing, an exchange's wallet with 3,029 tokens jammed the quick check for everyone else. Now Axlot turns wallets like that away, and stops any quick check after two minutes.
-- **It can't tell what gifts cost.** Without a provable price, it says no.
+- **It can't tell what gifts cost.** Tokens that arrived by transfer get their own list, because an airdrop, a gift, an exchange withdrawal and a filled order can all look the same. You can enter what you paid. If the amount changes later, Axlot sets your number aside and asks again.
 - **Paying with another token gives an estimate.** Axlot uses the lowest price in that 15 minutes, going back about six months. If that market was too quiet or too jumpy, the cost stays unknown. The free price service is slow too, so a wallet with many of these swaps can take a few checks.
 - **SOL purchases are estimates.** It uses the lowest SOL price in that minute, so it doesn't overstate your loss.
 - **Some newer tokens are refused.** If a Token-2022 token has rules that could change a sale, such as transfer fees, Axlot won't touch it.
@@ -183,9 +194,8 @@ None of this is built yet. It's roughly the order I'd like to do it in.
 
 1. **A first real harvest.** One small trade, signed by a real person in their own wallet, with the result written up here whether it goes well or not.
 2. **A heads-up for your country.** You'd pick where you live, and Axlot would warn you if buying straight back could stop the loss from counting. It would link to the official rule and show when it was last checked. One country at a time, each reviewed by someone qualified. It would warn you, not work out what you owe.
-3. **Telling Axlot what you paid.** For tokens that came from an exchange or a friend, you could enter the cost yourself. It would always be marked as your number, never as proven.
-4. **Finding older costs.** Past prices for most tokens only go back about six months today. I'd like to reach further, and faster.
-5. **Room for more visitors.** Right now the public check handles one wallet at a time.
+3. **Finding older costs.** Past prices for most tokens only go back about six months today. I'd like to reach further, and faster.
+4. **Room for more visitors.** Right now the public check handles one wallet at a time.
 
 What won't change: it won't hold your keys, it won't trade by itself, and "no" will still be a good answer.
 

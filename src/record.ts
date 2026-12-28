@@ -55,9 +55,9 @@ export function setPublic(store: Store, address: string, on: boolean, now = Date
 
 // Fields are listed one by one. Purchases stay private: they can name other wallets.
 const publicHolding = (h: any) => ({
-  symbol: h.symbol, name: h.name, mint: h.mint, evidence: { level: h.evidence.level, balanceRaw: h.evidence.balanceRaw, decimals: h.evidence.decimals },
+  symbol: h.symbol, name: h.name, mint: h.mint, evidence: { level: h.evidence.level, balanceRaw: h.evidence.balanceRaw, decimals: h.evidence.decimals, arrived: h.evidence.arrived, askRaw: h.evidence.askRaw },
   price: h.price && { value: h.price.value }, second: h.market && { value: h.market.value },
-  decision: { verdict: h.decision.verdict, headline: h.decision.headline, explanation: h.decision.explanation, costUsd: h.decision.costUsd, lossUsd: h.decision.lossUsd, lossBps: h.decision.lossBps, costs: h.decision.costs && { worstCaseUsd: h.decision.costs.worstCaseUsd } },
+  decision: { verdict: h.decision.verdict, headline: h.decision.headline, explanation: h.decision.explanation, change: h.decision.change, costUsd: h.decision.costUsd, lossUsd: h.decision.lossUsd, lossBps: h.decision.lossBps, costs: h.decision.costs && { worstCaseUsd: h.decision.costs.worstCaseUsd } },
 });
 const DONE = "status IN ('completed', 'failed', 'interrupted') AND started_at >= ?";
 

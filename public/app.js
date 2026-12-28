@@ -36,7 +36,7 @@ const ago = (t) => { if (t == null) return 'Never'; const m = Math.round((Date.n
 const short = (a) => (a.length > 14 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const verdict = (d) => `<span class="v ${d.verdict}">${esc(d.headline)}</span>`;
-const LEVEL = { verified: 'Verified', estimated: 'Estimated', incomplete: 'Incomplete', unsupported: 'Not supported' };
+const LEVEL = { verified: 'Verified', estimated: 'Estimated', stated: 'Your number', incomplete: 'Incomplete', unsupported: 'Not supported' };
 const lossText = (v) => (v == null ? 'Not known' : BigInt(v) < 0n ? `${usd(-BigInt(v))} gain` : usd(v));
 const kv = (rows) => `<dl class="kv">${rows.map(([k, v, c]) => `<dt class="${c ?? ''}">${k}</dt><dd class="${c ?? ''}">${v}</dd>`).join('')}</dl>`;
 
@@ -48,7 +48,7 @@ const down = (h) => (h.decision.lossBps == null || h.decision.lossUsd == null ? 
 
 /** Draws each token as deep as it has fallen. Tokens with no known cost have no depth, so they are listed instead. */
 function tank(hs, { links = true, min = null, example = false } = {}) {
-  const room = innerWidth < 760 ? 5 : 9, known = hs.filter((h) => down(h) !== null), shown = known.slice(0, room), lost = hs.filter((h) => down(h) === null);
+  const room = innerWidth < 760 ? 5 : 9, known = hs.filter((h) => down(h) !== null), shown = known.slice(0, room), lost = hs.filter((h) => h.decision.lossUsd == null);
   if (!shown.length) return '';
   const max = Math.max(40, Math.ceil(Math.max(...shown.map(down)) / 20) * 20), tag = links ? 'a' : 'div', ticks = [];
   for (let t = 20; t <= max; t += 20) if (min === null || Math.abs(t - min) / max > 0.08) ticks.push(t);
@@ -68,11 +68,69 @@ function meter(d) {
   const share = Math.min(100, Number((BigInt(d.costs.worstCaseUsd) * 1000n) / BigInt(d.lossUsd)) / 10);
   return `<svg class="bar" aria-hidden="true"><rect width="100%" height="10" fill="#9cc4c4"/><rect width="${share}%" height="10" fill="#b8325a"/></svg><p class="meter"><b>${usd(d.lossUsd)}</b> potential loss, up to <b>${usd(d.costs.worstCaseUsd)}</b> in costs</p>`;
 }
+// Tokens that only ever arrived by transfer. There is no cost to weigh, so they get their own list.
+const arrived = (h) => h.evidence.level === 'incomplete' && h.evidence.arrived === 'all' && h.evidence.askRaw != null;
+const askButton = (h, text) => `<button class="btn" data-paid="${esc(h.wallet)}|${esc(h.mint)}">${text}</button>`;
+function decided(hs, { ask = true, title = '', ...o } = {}) {
+  const sent = hs.filter(arrived), rest = hs.filter((h) => !arrived(h));
+  remember(hs);
+  return `${rest.length ? `${title}${list(rest, { ...o, ask })}` : ''}${sent.length ? `<div class="sent"><h2>${rest.length ? 'Arrived by transfer' : 'Everything here arrived by transfer'}</h2><p class="sub">I can't see a purchase for ${sent.length === 1 ? 'this one' : `these ${sent.length}`}. It could be an airdrop, a gift, an exchange withdrawal or a filled order.${ask ? ' If you know what you paid, tell me and I\'ll check for a loss.' : ''}</p>
+    <ul class="list short">${sent.map((h) => `<li><div>${o.links === false ? `<span class="tok">${esc(h.symbol)}</span>` : `<a class="tok" href="${esc(link(h))}">${esc(h.symbol)}</a>`}<span class="dim num">${qty(h.evidence.balanceRaw, h.evidence.decimals)} held${h.decision.valueUsd == null ? '' : `, worth ${usd(h.decision.valueUsd)}`}</span></div>${ask ? askButton(h, 'Enter what you paid') : ''}</li>`).join('')}</ul></div>` : ''}`;
+}
+// Holdings on screen, so the form can find the one it was opened for.
+let shown = new Map();
+const remember = (hs) => hs.forEach((h) => shown.set(`${h.wallet}|${h.mint}`, h));
+function askPaid(h) {
+  const e = h.evidence, mine = e.level === 'stated', saves = mode === 'live' && status.surface !== 'public' && !/^#\/look/.test(location.hash), dlg = document.createElement('dialog');
+  dlg.setAttribute('aria-labelledby', 'pd');
+  dlg.innerHTML = `<h2 id="pd" tabindex="-1" autofocus>What did you pay for ${esc(h.symbol)}?</h2><p class="k">The total for ${qty(e.askRaw, e.decimals)} ${esc(h.symbol)}${BigInt(e.askRaw) === BigInt(e.balanceRaw) ? '' : ', the part I can\'t explain'}. Enter 0 if you paid nothing.</p>
+    <form id="paid" class="row"><input name="paid" inputmode="decimal" aria-label="Total you paid, in US dollars" placeholder="Total in US dollars" autocomplete="off" required><button class="btn primary">Check for a loss</button></form>
+    <div id="answer" role="status"></div><p class="k">I can't verify this number, so it's always marked as yours. ${saves ? 'It is saved on your private page.' : 'It isn\'t saved.'}</p>
+    <div class="row">${mine && saves ? '<button class="btn" id="forget">Remove my number</button>' : ''}<button class="btn" id="close">Close</button></div>`;
+  document.body.append(dlg);
+  let changed = false;
+  dlg.addEventListener('close', () => { dlg.remove(); if (changed) render(); });
+  dlg.querySelector('#close').onclick = () => dlg.close();
+  const looking = looked?.holdings.includes(h), send = (b) => (looking ? api(`look/${looked.id}/cost`, { mint: h.mint, ...b }) : ds('cost', { wallet: h.wallet, mint: h.mint, ...b }));
+  // The whole wallet is checked again, so every page shows the new answer.
+  const again = () => { changed = true; return api('live/scan', {}).catch(() => {}); };
+  dlg.querySelector('#paid').addEventListener('submit', (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    busy(ev.target.querySelector('.primary'), 'Checking…', async () => {
+      const out = dlg.querySelector('#answer');
+      try {
+        const { record: r, saved } = await send({ raw: e.askRaw, paid: ev.target.paid.value }), d = r.decision;
+        out.innerHTML = `<p class="answer">${verdict(d)}</p><p>${esc(d.explanation)}</p>${kv([['You paid, by your number', usd(d.costUsd)], ['Worth now', usd(d.valueUsd)], ['Potential loss, before tax rules', lossText(d.lossUsd)], ['Most it could cost', d.costs ? usd(d.costs.worstCaseUsd) : 'Not quoted']])}`;
+        if (saved) await again();
+        else if (looking) { looked.holdings[looked.holdings.indexOf(h)] = r; h = r; changed = true; }
+      } catch (err) { out.innerHTML = `<p class="warn">${esc(err.message)}</p>`; }
+    });
+  });
+  const f = dlg.querySelector('#forget');
+  if (f) f.onclick = () => busy(f, 'Removing…', async () => { await send({ forget: true }); await again(); dlg.close(); });
+  dlg.showModal();
+}
+// The figures behind each no. Folded away in lists, open on a token's own page.
+const changes = (d) => `<ul>${d.change.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>${d.rules?.some((r) => r.status === 'skipped') ? '<p class="k">Then the checks I skipped would have to pass too.</p>' : ''}`;
+const changeFold = (d) => (d.change?.length ? `<details class="change"><summary>What would change my mind?</summary>${changes(d)}</details>` : '');
+function weekPanel(w) {
+  const days = (w.to - w.from) / 86400000, on = (t) => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }), names = [...new Set(w.worth)];
+  return `<section><h2>My week</h2><p class="sub">${w.completed ? `${days < 6.9 ? `Since ${on(w.from)}` : `${on(w.from)} to ${on(w.to)}`}. ${names.length ? `Worth reviewing at some point: ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? ` and ${names.length - 6} more` : ''}.` : 'Nothing was worth harvesting, so I left it all alone.'}` : 'Nothing to sum up until my first check finishes.'}</p>${w.completed ? `<dl class="facts score"><div><dt>Checks finished</dt><dd>${w.completed}${w.failed ? `<small>${w.failed} didn't finish</small>` : ''}</dd></div><div><dt>Tokens looked at</dt><dd>${w.tokens}</dd></div><div><dt>Worth reviewing</dt><dd>${w.worth.length}</dd></div><div><dt>Refusals scored</dt><dd>${w.right + w.cautious + w.unclear}<small>${w.right} right, ${w.cautious} too cautious${w.unclear ? `, ${w.unclear} can't tell` : ''}</small></dd></div></dl>${w.reasons.length ? `<p class="dim">Why I said no most often: ${w.reasons.map((r) => `${esc(r.headline.toLowerCase())} (${plural(r.tokens, 'token')})`).join(', ')}.</p>` : ''}` : ''}</section>`;
+}
+function messagesPanel(m) {
+  const c = m.contact, last = m.last, box = (id, label, help, on) => `<div class="f"><label for="${id}">${label}</label><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><small>${help}</small></div>`;
+  return `<section><h2>Messages</h2><p class="sub">I can email you, so you don't have to keep looking. Off until you save an address.</p>
+    ${m.ready ? '' : '<p class="warn">To send email, add the Resend connector to your Sprite. You can save your choices now, and nothing is sent until it\'s there.</p>'}
+    <form id="messages"><div class="f mail"><label for="email">Your email</label><span class="unit wide1"><input id="email" type="email" autocomplete="email" value="${esc(c?.email ?? '')}"></span><small>Kept on this Sprite. Leave it empty to turn messages off and delete it</small></div>
+    ${box('mEligible', 'When a token becomes worth reviewing', 'At most once a day for each token', c ? c.eligible : true)}${box('mWeekly', 'Weekly summary', 'What I checked, what I refused, and whether I was right', c ? c.weekly : true)}
+    <p class="k">Messages go through Resend. They name tokens and amounts, but never your wallet address.${last ? ` Last one: ${esc(last.subject)}, ${last.sent_at ? `sent ${when(last.sent_at)}` : last.error ? `not sent (${esc(last.error)})` : 'waiting'}.` : ''}</p>
+    <div class="row"><button class="btn primary">Save</button>${c && m.ready ? '<button type="button" class="btn" id="testmail">Send a test</button>' : ''}</div></form></section>`;
+}
 /** One row per decision. Uses Axlot's own short sentence when exactly one names the token. */
-function list(hs, { links = true, note = [], full = false } = {}) {
-  const line = (h) => { const m = note.filter((l) => l.split(/[\s,.]|'s|'t/).includes(h.symbol)); return m.length === 1 && hs.filter((x) => x.symbol === h.symbol).length === 1 ? m[0] : h.decision.explanation; };
-  return `<ul class="list ${links ? 'links' : ''} ${full ? 'full' : ''}">${hs.map((h) => { const d = h.decision; return `<li><div>${links ? `<a class="tok" href="${esc(link(h))}">${esc(h.symbol)}</a>` : `<span class="tok">${esc(h.symbol)}</span>`}<span class="dim num">${qty(h.evidence.balanceRaw, h.evidence.decimals)} held</span></div>
-    <p class="why">${esc(full ? d.explanation : line(h))}</p><div class="m">${meter(d)}</div><div class="ver">${verdict(d)}</div>
+function list(hs, { links = true, note = [], full = false, ask = false } = {}) {
+  const line = (h) => { if (h.evidence.level === 'stated') return h.decision.explanation; const m = note.filter((l) => l.split(/[\s,.]|'s|'t/).includes(h.symbol)); return m.length === 1 && hs.filter((x) => x.symbol === h.symbol).length === 1 ? m[0] : h.decision.explanation; };
+  return `<ul class="list ${links ? 'links' : ''} ${full ? 'full' : ''}">${hs.map((h) => { const d = h.decision; return `<li${h.evidence.level === 'stated' ? ' class="mine"' : ''}><div>${links ? `<a class="tok" href="${esc(link(h))}">${esc(h.symbol)}</a>` : `<span class="tok">${esc(h.symbol)}</span>`}<span class="dim num">${qty(h.evidence.balanceRaw, h.evidence.decimals)} held</span></div>
+    <p class="why">${esc(full ? d.explanation : line(h))}</p><div class="m">${meter(d)}${ask && h.evidence.askRaw != null ? askButton(h, h.evidence.level === 'stated' ? 'Change what you paid' : 'Enter what you paid') : ''}</div><div class="ver">${verdict(d)}</div>${links && !full ? '' : changeFold(d)}
     ${full ? `<p class="nums"><span>Paid <b>${usd(d.costUsd)}</b></span><span>Price now <b>${price(h.price?.value)}</b></span><span>Purchase history <b>${LEVEL[h.evidence.level].toLowerCase()}</b></span></p>` : ''}</li>`; }).join('')}</ul>`;
 }
 const say = (mood, title, rest = '') => `<div class="say">${face(mood)}<div><h1>${title}</h1>${rest}</div></div>`;
@@ -94,7 +152,7 @@ const recordPages = {
     const r = await api('record'), l = r.latest, [lead, ...why] = (l?.note ?? 'No check has finished since this record was turned on.').split('\n');
     const hs = sorted(l?.holdings ?? []);
     return `${say(hs.some((h) => h.decision.verdict === 'eligible') ? 'alert' : 'calm', esc(lead), `<p>${l ? `Checked ${ago(l.finishedAt).replace(/^J/, 'j')} · ` : ''}${plural(r.completed, 'check')} since ${when(r.since)}${r.failed ? ` · ${r.failed} did not finish` : ''}</p><p>A real wallet, checked with live public data: ${solscan(r.wallet)}</p>`)}
-      ${tank(hs, { links: false })}${hs.length ? `<section><h2>Latest decisions</h2>${list(hs, { links: false, note: why })}</section>` : why.length ? `<p class="sub">${esc(why.join(' '))}</p>` : ''}${scorePanel(r.score, 3)}${flyPanel()}`;
+      ${tank(hs, { links: false })}${hs.length ? `<section>${decided(hs, { links: false, note: why, ask: false, title: '<h2>Latest decisions</h2>' })}</section>` : why.length ? `<p class="sub">${esc(why.join(' '))}</p>` : ''}${scorePanel(r.score, 3)}${flyPanel()}`;
   },
   async activity() {
     const r = await api('record'), col = { completed: 'eligible', failed: 'bad', interrupted: 'insufficient_evidence' };
@@ -105,7 +163,7 @@ const recordPages = {
 // One result from "Try a wallet". It's kept in this tab only, so the other pages can show it.
 function lookResult(l) {
   const [lead, ...why] = l.note.split('\n'), hs = sorted(l.holdings);
-  return `${say(hs.some((h) => h.decision.verdict === 'eligible') ? 'alert' : 'calm', esc(lead), `<p>${solscan(l.address)}, checked ${ago(l.at).replace(/^J/, 'j')}</p>`)}${l.unread ? `<p class="warn">${plural(l.unread, 'transaction')} could not be read in the time allowed, so tokens with older history are declined.</p>` : ''}${hs.length ? `${tank(hs, { links: false })}<section><h2>What I decided, and why</h2>${list(hs, { links: false, note: why })}</section>` : `<p class="k">${esc(why.join(' '))}</p>`}`;
+  return `${say(hs.some((h) => h.decision.verdict === 'eligible') ? 'alert' : 'calm', esc(lead), `<p>${solscan(l.address)}, checked ${ago(l.at).replace(/^J/, 'j')}</p>`)}${l.unread ? `<p class="warn">${plural(l.unread, 'transaction')} could not be read in the time allowed, so tokens with older history are declined.</p>` : ''}${hs.length ? `${tank(hs, { links: false })}<section>${decided(hs, { links: false, note: why, title: '<h2>What I decided, and why</h2>' })}</section>` : `<p class="k">${esc(why.join(' '))}</p>`}`;
 }
 const waiting = () => `<div class="waiting panel">${face('open')}<div role="status"><h2>Reading the wallet</h2><p class="k">Transactions first, then prices and quotes. This can take up to two minutes. You can look around while I work.</p></div><span class="k num" id="clock">${Math.round((Date.now() - looking.at) / 1000)} s</span></div>`;
 // Carries on if you open another page, so a slow check is never lost.
@@ -122,7 +180,7 @@ async function runLook(address, btn) {
         const l = await api(`look/${id}`);
         if (!l.done) continue;
         if (l.error) throw new Error(`The check failed: ${l.error}.`);
-        looked = { ...l, address, at: Date.now() };
+        looked = { ...l, id, address, at: Date.now() };
         break;
       }
     } catch (e) { error = e.message; }
@@ -146,7 +204,7 @@ const realPages = {
     return `${looked ? '' : say('open', "Give me a wallet. I'll tell you which losses are worth harvesting, and which aren't.", "<p>Real prices, real history, read-only. It takes up to two minutes and saves nothing. I only need a public address, so never enter a seed phrase or private key.</p>")}${looked ? `<section id="result">${lookResult(looked)}</section><section><h2>Check another wallet</h2>${lookForm()}</section>` : `${lookForm()}<section id="result"></section>`}${limitsNote(PUBLIC_LIMITS)}${looked ? '' : example()}${flyPanel()}`;
   },
   async opportunities() {
-    return `<h1 class="page">Opportunities</h1>${looked ? `<p class="sub">Every holding from the wallet you checked, including the ones I declined.</p>${looked.holdings.length ? list(sorted(looked.holdings), { links: false, full: true }) : '<div class="empty"><h2>No tokens to check</h2><p>Axlot looks at tokens other than SOL, USDC, USDT and NFTs.</p></div>'}` : checkFirst('No wallet checked yet', "Check a wallet, and every token's answer appears here with its reason.")}`;
+    return `<h1 class="page">Opportunities</h1>${looked ? `<p class="sub">Every holding from the wallet you checked, including the ones I declined.</p>${looked.holdings.length ? decided(sorted(looked.holdings), { links: false, full: true }) : '<div class="empty"><h2>No tokens to check</h2><p>Axlot looks at tokens other than SOL, USDC, USDT and NFTs.</p></div>'}` : checkFirst('No wallet checked yet', "Check a wallet, and every token's answer appears here with its reason.")}`;
   },
   async activity() {
     return `<h1 class="page">Activity</h1><p class="sub">What this Axlot has been doing. Its owner's wallets and decisions stay private unless they publish them.</p>${flyPanel()}`;
@@ -154,7 +212,7 @@ const realPages = {
   async profile() {
     if (!looked) return `<h1 class="page">Wallet profile</h1>${checkFirst('No wallet checked yet', "Check a wallet, and its profile appears here.")}`;
     const hs = sorted(looked.holdings);
-    return `${who('Wallet you checked', looked.address)}${tally(ago(looked.at), hs)}<section><h2>What I decided</h2>${hs.length ? list(hs, { links: false }) : '<p class="dim">I found no tokens to check in this wallet.</p>'}</section><p class="k">Kept in this tab only. Reloading the page clears it.</p>`;
+    return `${who('Wallet you checked', looked.address)}${tally(ago(looked.at), hs)}<section><h2>What I decided</h2>${hs.length ? decided(hs, { links: false }) : '<p class="dim">I found no tokens to check in this wallet.</p>'}</section><p class="k">Kept in this tab only. Reloading the page clears it.</p>`;
   },
 };
 const who = (name, address) => `<div class="who"><span class="pfp" aria-hidden="true">${esc([...name][0].toUpperCase())}</span><div><h1 class="page">${esc(name)}</h1><p class="addr"><span class="mono">${esc(address)}</span><button class="btn" data-copy="${esc(address)}">Copy address</button></p></div></div>`;
@@ -162,7 +220,7 @@ const tally = (checked, hs) => { const n = (v) => (checked === 'Not yet' ? '–'
 function confirmPublish(address) {
   const dlg = document.createElement('dialog');
   dlg.setAttribute('aria-labelledby', 'pb');
-  dlg.innerHTML = `<h2 id="pb" tabindex="-1" autofocus>Publish this wallet's record?</h2><p class="mono">${esc(address)}</p><p class="warn">Anyone with the public link will see this address, the tokens it holds, how many, their total cost, and every decision from now on. You can turn this off at any time, but people may already have copied what they saw.</p><p class="k">Only publish a wallet that is yours. Purchases, your other wallets and your settings stay private. Earlier checks are not published.</p><div class="row"><button class="btn primary" id="yes">Publish from now on</button><button class="btn" id="close">Keep it private</button></div>`;
+  dlg.innerHTML = `<h2 id="pb" tabindex="-1" autofocus>Publish this wallet's record?</h2><p class="mono">${esc(address)}</p><p class="warn">Anyone with the public link will see this address, the tokens it holds, how many, their total cost (including any you entered), and every decision from now on. You can turn this off at any time, but people may already have copied what they saw.</p><p class="k">Only publish a wallet that is yours. Purchases, your other wallets and your settings stay private. Earlier checks are not published.</p><div class="row"><button class="btn primary" id="yes">Publish from now on</button><button class="btn" id="close">Keep it private</button></div>`;
   document.body.append(dlg);
   dlg.addEventListener('close', () => dlg.remove());
   dlg.querySelector('#close').onclick = () => dlg.close();
@@ -202,7 +260,7 @@ const welcome = async () => `<div class="dive">
       <div class="beat" data-beat="4"><h2>When one holds up, you decide.</h2><p>FJORD passes every check: a potential loss of $737, for at most $21.43 in costs. Axlot prepares a sell and rebuy, and only your wallet can approve it.</p><p class="k">KELP and FJORD are simulated. The decisions come from the real engine.</p></div></div></section>
   </div>
   <div class="sheet light"><section class="deep"><h2>Built to be careful with your wallet</h2><div class="trio"><div><h3>It never holds your keys</h3><p>Watching needs only a public address. Axlot never asks for a seed phrase or private key.</p></div><div><h3>Both swaps, or neither</h3><p>The sell and the rebuy go into one transaction. If that can't be built safely, Axlot stops.</p></div><div><h3>It works while you sleep</h3><p>It lives on a Fly.io Sprite that wakes every 30 minutes, checks, and goes back to sleep.</p></div></div></section></div>
-  <i class="mark" id="limits"></i><div class="sheet last"><section class="deep"><h2>Limits and safety</h2><ul class="limits"><li>Axlot doesn't include any country's tax laws yet, and it isn't tax advice. In some countries, buying the same token straight back can stop a loss from counting.</li><li>Tokens sent to you usually have no provable cost, so Axlot declines those. If you paid with another token, the cost is an estimate.</li><li>Wallets with long histories are read over several checks. Until that's done, Axlot holds back.</li><li>Dry-run mode is on by default. No harvest has been signed with a real wallet yet.</li></ul></section></div></div>`;
+  <i class="mark" id="limits"></i><div class="sheet last"><section class="deep"><h2>Limits and safety</h2><ul class="limits"><li>Axlot doesn't include any country's tax laws yet, and it isn't tax advice. In some countries, buying the same token straight back can stop a loss from counting.</li><li>Tokens sent to you usually have no provable cost, so Axlot leaves those alone. You can enter what you paid, but it's always marked as your number. If you paid with another token, the cost is an estimate.</li><li>Wallets with long histories are read over several checks. Until that's done, Axlot holds back.</li><li>Dry-run mode is on by default. No harvest has been signed with a real wallet yet.</li></ul></section></div></div>`;
 function dive() {
   const scene = $('.scene'); if (!scene) return;
   // The current step is the last one whose text has passed the reading line. Worked out from scratch on every scroll, so it can't get stuck.
@@ -227,7 +285,7 @@ const pages = {
       <div class="row">${top.length ? `<a class="btn primary" href="${esc(link(top[0]))}">Review ${esc(top[0].symbol)}</a>` : ''}<button class="btn" id="scan" ${running ? 'disabled' : ''}>${running ? 'Checking…' : 'Check now'}</button>${o.note ? '<button class="btn" id="speak">Read it to me</button><span class="k" id="spoken" role="status"></span>' : ''}</div>`)}
       ${j?.status === 'failed' ? `<p class="warn">The last check failed: ${esc(j.error)}. The results below are from the check before it.</p>` : ''}${o.pendingHistory ? `<p class="warn">${plural(o.pendingHistory, 'transaction')} still to be read. Axlot holds back until a token's history is complete.</p>` : ''}
       ${tank(hs, { min: o.settings.minLossBps / 100 })}
-      ${hs.length ? `<section><div class="row between"><h2>What I decided, and why</h2><a class="btn" href="#/opportunities">See all the numbers</a></div>${list(hs, { note: why })}${rest.length ? `<p class="dim">${esc(rest.join(' '))}</p>` : ''}</section>` : `<div class="empty"><h2>No tokens to check</h2><p>${esc(rest.join(' ') || 'Axlot looks at tokens other than SOL, USDC, USDT and NFTs.')}</p></div>`}${scorePanel(o.score, 3)}${flyPanel()}`;
+      ${hs.length ? `<section><div class="row between"><h2>What I decided, and why</h2><a class="btn" href="#/opportunities">See all the numbers</a></div>${decided(hs, { note: why })}${rest.length ? `<p class="dim">${esc(rest.join(' '))}</p>` : ''}</section>` : `<div class="empty"><h2>No tokens to check</h2><p>${esc(rest.join(' ') || 'Axlot looks at tokens other than SOL, USDC, USDT and NFTs.')}</p></div>`}${scorePanel(o.score, 3)}${flyPanel()}`;
   },
   async opportunities() {
     const o = await ds('overview');
@@ -235,19 +293,21 @@ const pages = {
     const hs = sorted(o.holdings), F = [['', 'All'], ['eligible', 'Worth reviewing'], ['not_eligible', 'Better left alone'], ['insufficient_evidence', 'Not enough evidence']];
     if (!F.some(([k]) => k === filter)) filter = '';
     const some = hs.filter((h) => !filter || h.decision.verdict === filter);
-    return `<h1 class="page">Opportunities</h1><p class="sub">Every holding from the latest check, including the ones I declined. Open one to see the evidence.</p>${hs.length ? `<div class="chips" role="group" aria-label="Show">${F.map(([k, l]) => `<button data-filter="${k}" aria-pressed="${k === filter}">${l} ${hs.filter((h) => !k || h.decision.verdict === k).length}</button>`).join('')}</div>${some.length ? list(some, { full: true }) : '<div class="empty"><h2>None right now</h2><p>No holding got this answer in the latest check.</p></div>'}` : '<div class="empty"><h2>Nothing checked yet</h2><p>Run a check from the overview.</p><a class="btn" href="#/">Go to overview</a></div>'}`;
+    return `<h1 class="page">Opportunities</h1><p class="sub">Every holding from the latest check, including the ones I declined. Open one to see the evidence.</p>${hs.length ? `<div class="chips" role="group" aria-label="Show">${F.map(([k, l]) => `<button data-filter="${k}" aria-pressed="${k === filter}">${l} ${hs.filter((h) => !k || h.decision.verdict === k).length}</button>`).join('')}</div>${some.length ? decided(some, { full: true }) : '<div class="empty"><h2>None right now</h2><p>No holding got this answer in the latest check.</p></div>'}` : '<div class="empty"><h2>Nothing checked yet</h2><p>Run a check from the overview.</p><a class="btn" href="#/">Go to overview</a></div>'}`;
   },
   async token(w, mint) {
     const { record: h, history } = await ds(`holding/${encodeURIComponent(w)}/${encodeURIComponent(mint)}`);
     const e = h.evidence, d = h.decision, q = h.quote, c = d.costs, m = h.market;
+    remember([h]);
     const order = { fail: 0, unknown: 0, pass: 1, skipped: 2 }, icon = { pass: '✓', fail: '✕', unknown: '?', skipped: '–' }, word = { pass: 'Passed', fail: 'Failed', unknown: 'Not known', skipped: 'Not needed' };
     return `<a class="back" href="#/opportunities">← Opportunities</a><p class="k">${esc(h.symbol)} · ${esc(h.name)} · ${qty(e.balanceRaw, e.decimals)} held</p>
       <h1 class="verdict"><span class="v ${d.verdict}">${esc(d.headline)}</span></h1><p class="expl">${esc(d.explanation)}</p>
-      <div class="row" id="act">${d.verdict === 'eligible' ? '<button class="btn primary" id="prepare">Review sell and rebuy</button>' : ''}<span class="k">Decided ${when(d.decidedAt)}. Prices will be checked again before anything is prepared.</span></div>
+      <div class="row" id="act">${d.verdict === 'eligible' ? '<button class="btn primary" id="prepare">Review sell and rebuy</button>' : ''}${e.askRaw == null ? '' : askButton(h, e.level === 'stated' ? 'Change what you paid' : 'Enter what you paid')}<span class="k">Decided ${when(d.decidedAt)}. Prices will be checked again before anything is prepared.</span></div>
+      ${d.change?.length ? `<section class="panel change"><h2>What would change my mind?</h2>${changes(d)}</section>` : ''}
       ${d.warnings.length ? `<section>${[...new Set(d.warnings)].map((x) => `<p class="warn">${esc(x)}</p>`).join('')}</section>` : ''}
       <dl class="sum"><div><dt>What you paid</dt><dd>${usd(d.costUsd)}<small>${LEVEL[e.level]}</small></dd></div><div><dt>Value now</dt><dd>${usd(d.valueUsd)}</dd></div><div><dt>Potential loss</dt><dd>${lossText(d.lossUsd)}<small>Before any tax rules</small></dd></div><div><dt>Most it could cost</dt><dd>${c ? usd(c.worstCaseUsd) : 'Not quoted'}${c ? `<small>${usd(d.netLossUsd)} loss left after costs</small>` : ''}</dd></div></dl>
       <section class="grid"><div class="stack"><div><h2>${d.rules.filter((r) => r.status === 'pass').length} of ${d.rules.length} checks passed</h2><ul class="checks">${[...d.rules].sort((a, b) => order[a.status] - order[b.status]).map((r) => `<li class="${r.status}"><span class="i" role="img" aria-label="${word[r.status]}">${icon[r.status]}</span><span>${esc(r.label)}</span><span class="act">${esc(r.actual)}</span><span class="lim">${esc(r.limit)}</span></li>`).join('')}</ul></div>
-        <div><h2>Purchases behind this balance</h2>${e.lots.length ? `<div class="scroll"><table class="table"><thead><tr><th>Date</th><th class="n">Held</th><th class="n">Paid</th><th>Evidence</th></tr></thead><tbody>${e.lots.map((l) => `<tr><td>${l.blockTime ? new Date(l.blockTime * 1000).toLocaleDateString() : 'Not known'}</td><td class="n">${qty(l.remainingRaw, l.decimals)}</td><td class="n">${l.costUsd == null ? 'Not known' : usd((BigInt(l.costUsd) * BigInt(l.remainingRaw)) / BigInt(l.originalRaw))}</td><td><span class="why">${esc(l.costSource)}</span><span class="dim mono">${mode === 'live' ? `<a href="https://solscan.io/tx/${encodeURIComponent(l.signature)}" target="_blank" rel="noreferrer">${esc(short(l.signature))}</a>` : esc(l.signature)}</span></td></tr>`).join('')}</tbody></table></div><p class="dim">Sales use the oldest purchases first. This is Axlot's own bookkeeping, not a tax method.</p>` : '<p class="k">No purchases could be matched.</p>'}
+        <div><h2>Purchases behind this balance</h2>${e.lots.length ? `<div class="scroll"><table class="table"><thead><tr><th>Date</th><th class="n">Held</th><th class="n">Paid</th><th>Evidence</th></tr></thead><tbody>${e.lots.map((l) => `<tr><td>${l.blockTime ? new Date(l.blockTime * 1000).toLocaleDateString() : 'Not known'}</td><td class="n">${qty(l.remainingRaw, l.decimals)}</td><td class="n">${l.costUsd == null ? 'Not known' : usd((BigInt(l.costUsd) * BigInt(l.remainingRaw)) / BigInt(l.originalRaw))}</td><td><span class="why">${esc(l.costSource)}</span><span class="dim mono">${mode === 'live' && l.signature ? `<a href="https://solscan.io/tx/${encodeURIComponent(l.signature)}" target="_blank" rel="noreferrer">${esc(short(l.signature))}</a>` : esc(l.signature)}</span></td></tr>`).join('')}</tbody></table></div><p class="dim">Sales use the oldest purchases first. This is Axlot's own bookkeeping, not a tax method.</p>` : '<p class="k">No purchases could be matched.</p>'}
         ${e.issues.filter((i) => i.blocking).map((i) => `<p class="warn">${esc(i.message)}</p>`).join('')}</div></div>
       <div class="stack"><div class="panel"><h2>Market</h2>${kv([['Price', h.price ? price(h.price.value) : 'None returned'], ['Source', h.price ? `${esc(h.price.provider)}<br><span class="dim">${esc(h.price.via)}, ${when(h.price.retrievedAt)}</span>` : '–'], ['Second price', m ? price(m.value) : 'None returned'], ['Source', m ? (m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noreferrer">${esc(m.provider)}</a>` : esc(m.provider)) : '–'], ['Liquidity', m ? usd(m.liquidityUsd, 0) : 'Not known'], ['Traded in 24 h', m ? usd(m.volume24hUsd, 0) : 'Not known']])}</div>
         <div class="panel"><h2>Quote and costs</h2>${q && c ? kv([['Sell for', usdc(q.sell.outRaw)], ['Rebuy', `${qty(q.rebuy.outRaw, e.decimals)} ${esc(h.symbol)}`], ['Route', esc([...new Set([...q.sell.route, ...q.rebuy.route])].join(', '))], ['Price impact, both swaps', usd(c.priceImpactUsd)], ['Trading fees and spread', usd(c.spreadUsd)], ['Network fee', usd(c.networkUsd, 4)], ['Priority fee', usd(c.priorityUsd, 4)], ['Expected cost', usd(c.expectedUsd), 'total'], ['Slippage allowance', usd(c.slippageAllowanceUsd)], ['Most it could cost', usd(c.worstCaseUsd), 'total'], ['Loss left after costs', usd(d.netLossUsd)]]) : `<p class="k">${esc(h.quoteError ?? 'Axlot only asks for a quote once the cheaper checks pass, so none was needed.')}</p>`}</div>
@@ -260,7 +320,7 @@ const pages = {
   async activity() {
     const a = await ds('activity');
     const col = { completed: 'eligible', failed: 'bad', interrupted: 'insufficient_evidence', running: 'not_eligible' }, trig = { automation: 'Sprite Automation', manual: 'You', demo: 'Simulated' };
-    return `<h1 class="page">Activity</h1><p class="sub">Everything Axlot did, including each time it decided to do nothing.</p>${scorePanel(a.score)}<section><h2>Log</h2>
+    return `<h1 class="page">Activity</h1><p class="sub">Everything Axlot did, including each time it decided to do nothing.</p>${a.week ? weekPanel(a.week) : ''}${scorePanel(a.score)}<section><h2>Log</h2>
       ${a.items.length ? `<ul class="feed">${a.items.map((i) => `<li><time>${when(i.ts)}</time><div><strong>${esc(i.title)}</strong><p>${esc(i.detail)}</p></div></li>`).join('')}</ul>` : '<div class="empty"><h2>No activity yet</h2><p>Checks and decisions will appear here.</p></div>'}</section>
       ${a.jobs.length || a.calls.length ? '<section><h2>Technical record</h2>' : ''}${a.jobs.length ? `<details class="more"><summary>Monitoring runs (${a.jobs.length})</summary><div class="scroll"><table class="table"><thead><tr><th>Started</th><th>Started by</th><th>Result</th><th>Job key</th></tr></thead><tbody>${a.jobs.map((j) => `<tr><td>${when(j.started_at)}</td><td>${trig[j.trigger]}${j.attempt > 1 ? `<span class="dim">Attempt ${j.attempt}</span>` : ''}</td><td><span class="v ${col[j.status]}">${{ completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', running: 'Running' }[j.status]}</span><span class="dim">${j.error ? esc(j.error) : j.summary ? plural(j.summary.holdings, 'holding') + ` checked${j.missed ? `, caught up ${j.missed}` : ''}` : ''}</span></td><td class="mono">${esc(j.id)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
       ${a.calls.length ? `<details class="more"><summary>Connector and API requests (${a.calls.length})</summary><div class="scroll"><table class="table"><thead><tr><th>Time</th><th>Sent through</th><th>Endpoint</th><th class="n">Result</th></tr></thead><tbody>${a.calls.map((c) => `<tr><td>${when(c.ts)}</td><td>${esc(c.via)}</td><td class="mono">${esc(c.path)}</td><td class="n">${c.status ?? 'No reply'}<span class="dim">${c.ms} ms</span></td></tr>`).join('')}</tbody></table></div></details>` : ''}${a.jobs.length || a.calls.length ? '</section>' : ''}`;
@@ -275,15 +335,16 @@ const pages = {
       ${o.wallets.length > 1 ? `<div class="chips pick" role="navigation" aria-label="Your wallets">${o.wallets.map((x) => `<a href="#/profile/${esc(x.address)}"${x === w ? ' aria-current="page"' : ''}>${esc(x.label === 'Wallet' ? short(x.address) : x.label)}</a>`).join('')}</div>` : ''}
       ${tally(checked, hs)}
       ${own ? `<section><h2>Name</h2><form id="rename" class="row" data-address="${esc(w.address)}"><input name="name" aria-label="Wallet name" maxlength="30" required autocomplete="off" value="${esc(name)}"><button class="btn primary">Save name</button></form><p class="k">Only you see this name. It never appears on the public page.</p></section>` : ''}
-      <section><h2>What I decided</h2>${hs.length ? list(hs) : `<p class="dim">${checked === 'Not yet' ? "I haven't checked this wallet yet." : 'I found no tokens to check in this wallet.'}</p>`}</section>
+      <section><h2>What I decided</h2>${hs.length ? decided(hs) : `<p class="dim">${checked === 'Not yet' ? "I haven't checked this wallet yet." : 'I found no tokens to check in this wallet.'}</p>`}</section>
       <section><h2>About this wallet</h2><p class="dim">Added ${when(w.addedAt)}. Read-only: Axlot has only its public address, and can't move anything.${own ? ` Its record is ${o.publicWallet === w.address ? 'public' : 'private'}.` : ''}</p>${own ? '<p class="profile-more"><a class="btn" href="#/settings">Manage wallets in Settings</a></p>' : ''}</section>`;
   },
   async settings() {
-    const ro = status.surface === 'public' ? 'disabled' : '', o = await (ro ? api('demo/overview') : ds('overview')), s = o.settings;
+    const ro = status.surface === 'public' ? 'disabled' : '', o = await (ro ? api('demo/overview') : ds('overview')), s = o.settings, m = mode === 'live' && !ro ? await api('live/messages') : null;
     const p = (b) => (b / 100).toString();
     const f = (id, label, help, val, unit, extra = '') => `<div class="f"><label for="${id}">${label}</label><span class="unit"><input id="${id}" name="${id}" inputmode="decimal" value="${esc(val)}" ${ro} ${extra}>${unit}</span><small>${help}</small></div>`;
     return `<h1 class="page">Settings</h1><p class="sub">${ro ? 'The rules used for every check on this page. They can only be changed on the private page.' : 'Changes apply from the next check.'}</p>
       ${mode === 'live' && !ro ? `<section><h2>Wallets</h2>${o.wallets.map((w) => `<div class="row between panel"><span><span class="mono">${esc(w.address)}</span><span class="dim">${o.publicWallet === w.address ? 'Record is public' : 'Private'}</span></span><span class="row">${o.publicWallet === w.address ? `<button class="btn" data-unpublish="${esc(w.address)}">Make it private</button>` : `<button class="btn" data-publish="${esc(w.address)}">Publish its record</button>`}<button class="btn" data-remove="${esc(w.address)}">Stop monitoring</button></span></div>`).join('')}${o.wallets.length < 3 ? walletForm() : ''}</section>` : ''}
+      ${m ? messagesPanel(m) : ''}
       <section><h2>Appearance</h2><div class="chips themes" role="group" aria-label="Appearance"><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button><button data-theme-set="device">Same as my device</button></div></section>
       <section><form id="settings"><fieldset aria-label="Safety"><h2>Safety</h2><div class="f"><label for="dryRun">Dry-run mode</label><input type="checkbox" id="dryRun" ${s.dryRun ? 'checked' : ''} ${ro}><small>While on, transactions are prepared and tested but can't be signed or sent</small></div></fieldset>
       <fieldset aria-label="How big a loss is worth my time?"><h2>How big a loss is worth my time?</h2>      ${f('minLossBps', 'Minimum price loss', 'How far below cost a token must be', p(s.minLossBps), '%')}${f('minLossUsd', 'Minimum loss amount', 'Before costs', s.minLossUsd, 'USD')}</fieldset><fieldset aria-label="How much may it cost?"><h2>How much may it cost?</h2>${f('minNetLossUsd', 'Minimum loss left after costs', 'Uses the highest possible cost', s.minNetLossUsd, 'USD')}${f('maxCostShareBps', 'Highest cost, as a share of the loss', 'Above this, holding is better', p(s.maxCostShareBps), '%')}${f('maxPriceImpactBps', 'Maximum price impact', 'Per swap, up to 5%', p(s.maxPriceImpactBps), '%')}${f('maxSlippageBps', 'Maximum slippage', 'Per swap, up to 3%', p(s.maxSlippageBps), '%')}</fieldset><fieldset aria-label="Which markets and quotes do you trust?"><h2>Which markets and quotes do you trust?</h2>${f('minLiquidityUsd', 'Minimum liquidity', 'Across the trading pairs found', s.minLiquidityUsd, 'USD')}${f('maxQuoteAgeSec', 'Maximum quote age', '15 to 60. You must sign within this time', s.maxQuoteAgeSec, 'seconds')}</fieldset><fieldset aria-label="How often should I look?"><h2>How often should I look?</h2>
@@ -371,6 +432,7 @@ document.addEventListener('click', (e) => {
   if (t.dataset.mode) { e.preventDefault(); setMode(t.dataset.mode); if (t.dataset.try !== undefined || /^#\/(token|look|welcome)/.test(location.hash) || (mode === 'record' && /opportunities|settings|profile/.test(location.hash))) { if (location.hash === '#/') { render(); scrollTo(0, 0); } else location.hash = '#/'; } else render(); }
   else if (t.dataset.copy) navigator.clipboard.writeText(t.dataset.copy).then(() => toast('Address copied.'), () => toast("Couldn't copy. Select the address and copy it yourself."));
   else if (t.dataset.go) location.hash = t.dataset.go;
+  else if (t.dataset.paid) askPaid(shown.get(t.dataset.paid));
   else if (t.id === 'retry') render();
   else if (t.id === 'scan') busy(t, 'Checking…', async () => { await ds('scan', {}); await render(); });
   else if (t.id === 'check') busy(t, 'Asking Jupiter…', async () => { const r = await api('connector-check', {}); await render(); $('#checked').textContent = r.ok ? `SOL is $${r.solPrice}. HTTP ${r.call.status} in ${r.call.ms} ms, through: ${r.call.via}.` : `Request failed: ${r.error}`; });
@@ -390,6 +452,7 @@ document.addEventListener('click', (e) => {
     if (r.refused) { toast(`Axlot stopped: ${r.refused}`); return; }
     review(await ds(`proposal/${r.id}`));
   });
+  else if (t.id === 'testmail') busy(t, 'Sending…', async () => { await api('live/messages/test', {}); toast('Sent. Check your inbox, and your spam folder too.'); });
   else if (t.dataset.connect) busy(t, 'Connecting…', async () => addWallet((await wallet.connect(wallet.available()[t.dataset.connect])).address));
   else if (t.dataset.publish) confirmPublish(t.dataset.publish);
   else if (t.dataset.unpublish) busy(t, 'Turning off…', async () => { await api('live/wallets', { address: t.dataset.unpublish, publish: false }); await render(); });
@@ -401,6 +464,7 @@ document.addEventListener('submit', (e) => {
   const f = e.target, btn = f.querySelector('.primary');
   if (f.id === 'look') { if (looking) toast('Axlot is still reading the last wallet.'); else runLook(f.address.value.trim(), btn); }
   if (f.id === 'wallet') busy(btn, 'Adding…', () => addWallet(f.address.value.trim()));
+  if (f.id === 'messages') busy(btn, 'Saving…', async () => { const email = f.email.value.trim(); await api('live/messages', { email, eligible: f.mEligible.checked, weekly: f.mWeekly.checked }); await render(); toast(email ? 'Messages saved.' : 'Messages are off, and your address is deleted.'); });
   if (f.id === 'rename') busy(btn, 'Saving…', async () => { await api('live/wallets', { address: f.dataset.address, name: f.name.value }); await render(); toast('Name saved.'); });
   if (f.id === 'settings') busy(btn, 'Saving…', async () => {
     const v = (k) => f.querySelector(`#${k}`).value.trim(), p = (k) => Math.round(Number(v(k)) * 100);

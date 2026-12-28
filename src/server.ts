@@ -8,13 +8,14 @@ import type { Dataset } from './app.ts';
 import { bootId, config, onSprite } from './config.ts';
 import { parseDecimal, toDecimal } from './core/decimal.ts';
 import { SOL } from './core/types.ts';
-import type { Settings } from './core/types.ts';
+import type { Settings, StatedCost } from './core/types.ts';
 import { Store, unpack } from './db.ts';
 import { TICK_MS } from './jobs.ts';
+import { contact, isEmail, setContact, week, weekText } from './messages.ts';
 import { Refusal, prepare, settle, submit } from './proposals.ts';
 import { publicCheck, publicRecord, publicWallet, scoreboard, setPublic } from './record.ts';
 import { isWalletAddress } from './providers/solana.ts';
-import { runScan } from './scan.ts';
+import { runScan, whatIf } from './scan.ts';
 
 const live = openLive(), demo = openDemo();
 const started = Date.now();
@@ -41,7 +42,7 @@ function status() {
   return {
     surface: config.surface, onSprite, recordOn: !!publicWallet(s), serverStartedAt: started,
     automation: { lastSuccess: last?.finished_at ?? null, expectedNext: next, runs: Number(s.get("SELECT COUNT(*) n FROM jobs WHERE trigger = 'automation' AND status = 'completed'").n), caughtUp: Number(s.get("SELECT COALESCE(SUM(missed), 0) n FROM jobs").n) },
-    connector: s.get("SELECT ts, via, path, status, ms, error FROM connector_calls WHERE path LIKE '/%' AND path <> '/v1/speak' ORDER BY id DESC LIMIT 1") ?? null,
+    connector: s.get("SELECT ts, via, path, status, ms, error FROM connector_calls WHERE path LIKE '/%' AND path NOT IN ('/v1/speak', '/emails') ORDER BY id DESC LIMIT 1") ?? null,
     solana: s.get("SELECT ts, via, path, status, ms, error FROM connector_calls WHERE path LIKE 'solana/%' ORDER BY id DESC LIMIT 1") ?? null,
     voice: s.get("SELECT ts, via, path, status, ms, error FROM connector_calls WHERE path = '/v1/speak' ORDER BY id DESC LIMIT 1") ?? null,
     connectorCalls: Number(s.get("SELECT COUNT(*) n FROM connector_calls WHERE via = 'Sprites connector' AND status = 200").n),
@@ -59,6 +60,15 @@ function settingsFrom(b: any, cur: Settings): Settings {
     minLossBps: int('minLossBps', 1, 9900), minLossUsd: usd('minLossUsd'), maxPriceImpactBps: int('maxPriceImpactBps', 1, 500), minLiquidityUsd: usd('minLiquidityUsd'),
     maxQuoteAgeSec: int('maxQuoteAgeSec', 15, 60), maxSlippageBps: int('maxSlippageBps', 1, 300), minNetLossUsd: usd('minNetLossUsd'), maxCostShareBps: int('maxCostShareBps', 1, 10_000), intervalMinutes, dryRun: b.dryRun ?? cur.dryRun,
   };
+}
+/** Reads the owner's or visitor's number, and checks it is for the amount Axlot last saw. */
+function statedFrom(body: any, holdings: any[]): { holding: any; cost: StatedCost } {
+  const holding = holdings.find((h) => h.mint === body.mint && (body.wallet === undefined || h.wallet === body.wallet));
+  if (holding?.evidence.askRaw == null) throw bad("What you paid isn't the missing piece for this token.");
+  if (String(body.raw) !== String(holding.evidence.askRaw)) throw new HttpError(409, 'The amount has changed since this page was opened. Reload it and try again.');
+  const paid = String(body.paid ?? '').replace(/[$,\s]/g, '');
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(paid)) throw bad('Enter the total in US dollars, such as 250 or 99.50.');
+  return { holding, cost: { raw: holding.evidence.askRaw, usd: parseDecimal(paid) } };
 }
 async function readBody(req: IncomingMessage) {
   if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw bad('Send JSON');
@@ -123,6 +133,14 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   const body = method === 'POST' ? await readBody(req) : null;
   if (method === 'POST' && path[0] === 'connector-check') return connectorCheck();
   if (path[0] === 'look') {
+    if (method === 'POST' && path[2] === 'cost') {
+      const l = looks.get(path[1]!);
+      if (!l?.done) throw new HttpError(404, 'That check is no longer available. Check the wallet again.');
+      const { holding, cost } = statedFrom(body, l.holdings);
+      limit('cost', 2000);
+      const store = new Store(':memory:');
+      try { return { record: await whatIf(store, live.providers, holding.evidence, cost), saved: false }; } finally { store.close(); }
+    }
     if (method === 'POST') {
       const address = String(body.address ?? '').trim();
       if (!isWalletAddress(address)) throw bad("That isn't a Solana wallet address.");
@@ -155,7 +173,9 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
       if (!rows.length) throw new HttpError(404, 'No decision has been recorded for this token.');
       return { record: unpack(rows[0].body), jobId: rows[0].job_id, history: rows.map(({ body: _b, ...r }) => r), settings: store.settings() };
     }
+    if (what === 'messages' && d === live) return { contact: contact(store), ready: await live.mailer.ready(), last: store.get('SELECT subject, sent_at, error, tries FROM outbox ORDER BY created_at DESC LIMIT 1') ?? null };
     if (what === 'activity') return {
+      week: week(store),
       score: scoreboard(store, store.wallets().map((w) => w.address)),
       items: store.all('SELECT * FROM activity ORDER BY id DESC LIMIT 200'), jobs: store.all('SELECT * FROM jobs ORDER BY started_at DESC LIMIT 60').map(jobView),
       calls: isPublic || d === demo ? [] : store.all('SELECT * FROM connector_calls ORDER BY id DESC LIMIT 30'),
@@ -181,6 +201,10 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
       if (!note) throw new HttpError(409, 'There is no note to read yet.');
       return speak(d === demo ? `This is a simulated demo. ${note}` : note);
     }
+    if (what === 'cost' && d === demo) {
+      const { holding, cost } = statedFrom(body, latestHoldings(d));
+      return { record: await whatIf(store, d.providers, holding.evidence, cost), saved: false };
+    }
     if (what === 'proposal' && !a) {
       if (typeof body.wallet !== 'string' || typeof body.mint !== 'string') throw bad('wallet and mint are required');
       limit(`prepare:${d.name}`, 2000);
@@ -188,10 +212,39 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
     }
     if (isPublic) throw new HttpError(403, 'The public demo is read-only.');
     if (what === 'proposal' && a && b === 'submit') { if (typeof body.signed !== 'string') throw bad('signed is required'); return submit(d, a, body.signed); }
+    if (what === 'cost') {
+      if (body.forget === true) {
+        const h = latestHoldings(d).find((x) => x.wallet === body.wallet && x.mint === body.mint);
+        if (!h) throw new HttpError(404, 'No decision has been recorded for this token.');
+        store.tx(() => { store.stateCost(h.wallet, h.mint, null); store.log('cost', `${h.symbol}: your cost was removed`, 'Axlot goes back to what it can prove, from the next check.', `${h.wallet}/${h.mint}`); });
+        return { record: null, saved: true };
+      }
+      const { holding: h, cost } = statedFrom(body, latestHoldings(d));
+      const record = await whatIf(store, d.providers, h.evidence, cost);
+      store.tx(() => { store.stateCost(h.wallet, h.mint, cost); store.log('cost', `${h.symbol}: you entered what you paid`, `$${toDecimal(cost.usd, 2)} in total. It is used as your number, not as proof.`, `${h.wallet}/${h.mint}`); });
+      return { record, saved: true };
+    }
     if (what === 'settings') {
       const s = settingsFrom(body, store.settings());
       store.tx(() => { store.saveSettings(s); store.log('settings', 'Settings changed', s.dryRun ? 'Dry-run mode is on.' : 'Dry-run mode is off. You can sign real transactions.'); });
       return s;
+    }
+    if (what === 'messages' && d === live && a === 'test') {
+      const c = contact(store);
+      if (!c) throw bad('Save an address first.');
+      limit('message', 30_000);
+      await live.mailer.send({ key: `test-${randomUUID()}`, to: c.email, subject: 'A test from Axlot', text: `This is a test, and it worked. Here's your week so far.\n\n${weekText(week(store))}` });
+      store.log('message', 'Test message sent', 'It holds your week so far.');
+      return { ok: true };
+    }
+    if (what === 'messages' && d === live) {
+      const email = String(body.email ?? '').trim();
+      if (email && !isEmail(email)) throw bad("That doesn't look like one email address.");
+      store.tx(() => {
+        setContact(store, email ? { email, eligible: body.eligible === true, weekly: body.weekly === true } : null);
+        store.log('message', email ? 'Messages changed' : 'Messages turned off', email ? `Worth reviewing: ${body.eligible === true ? 'on' : 'off'}. Weekly summary: ${body.weekly === true ? 'on' : 'off'}.` : 'Your address was deleted.');
+      });
+      return { contact: contact(store) };
     }
     if (what === 'wallets' && d === live) {
       const address = String(body.address ?? '').trim();

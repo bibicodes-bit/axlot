@@ -122,8 +122,9 @@ export class SolanaRpc implements WalletProvider {
         continue;
       }
       if (!r.error) return r.result;
-      // Public nodes also report rate limits inside a 200 response.
-      if (Number(r.error.code) === 429 && attempt < retries) { await sleep((this.#o.backoffMs ?? 1000) * 2 ** attempt); continue; }
+      // Nodes also report rate limits, and storage hiccups they ask you to retry, inside a 200 response. Sending is never repeated for the second.
+      const passing = Number(r.error.code) === 429 || (method !== 'sendTransaction' && /try again/i.test(String(r.error.message)));
+      if (passing && attempt < retries) { await sleep((this.#o.backoffMs ?? 1000) * 2 ** attempt); continue; }
       throw new ProviderError(`Solana RPC ${method} failed: ${String(r.error.message).slice(0, 140)}`, Number(r.error.code));
     }
   }

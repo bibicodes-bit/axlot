@@ -1,14 +1,15 @@
 import { briefing } from './core/briefing.ts';
 import { decide, worthQuoting } from './core/decision.ts';
 import type { Decision, DecisionInput } from './core/decision.ts';
-import { buildLedger, classify, netChanges } from './core/ledger.ts';
+import { buildLedger, withStated, classify, netChanges } from './core/ledger.ts';
 import { SOL, STABLES, isCash } from './core/types.ts';
-import type { HoldingEvidence, MarketObs, NormTx, PriceObs, RoundTripQuote, TokenBalance } from './core/types.ts';
+import type { HoldingEvidence, MarketObs, NormTx, PriceObs, StatedCost, RoundTripQuote, TokenBalance } from './core/types.ts';
 import { pack, unpack } from './db.ts';
 import type { Store } from './db.ts';
 import { claimJob, heartbeat } from './jobs.ts';
 import type { Claim } from './jobs.ts';
 import type { Providers } from './providers/types.ts';
+import { queueMessages } from './messages.ts';
 import { trackRefusals } from './record.ts';
 
 const PAGE = 1000, MAX_PAGES = 3, MAX_HOLDINGS = 25;
@@ -108,7 +109,15 @@ export function ledgerFor(store: Store, balances: { wallet: string; accounts: To
     const h = own.get(t.signature);
     return h ? { ...t, harvest: { mint: h.mint, soldRaw: h.quote.sell.inRaw, rebuySpendUsdcRaw: h.quote.rebuy.inRaw } } : t;
   });
-  return buildLedger({ txs, balances, historyWarnings: warnings, usdAt: (mint, t) => (t === null ? null : store.historyPrice(mint, Math.floor(t / 60))) });
+  return buildLedger({ txs, balances, historyWarnings: warnings, usdAt: (mint, t) => (t === null ? null : store.historyPrice(mint, Math.floor(t / 60))) }).map((e) => withStated(e, store.statedCost(e.wallet, e.mint)));
+}
+
+/** Runs one holding through the same rules with a cost the visitor gives. Saves nothing about it. */
+export async function whatIf(store: Store, p: Providers, e: HoldingEvidence, cost: StatedCost): Promise<HoldingRecord> {
+  const prices = await p.price.prices([SOL, e.mint], await p.wallet.slot());
+  const r = await evaluate(p, store, withStated(e, cost), { price: prices.get(e.mint) ?? null, solPrice: prices.get(SOL)?.value ?? null, lamports: await p.wallet.lamports(e.wallet) });
+  if (r.quote) { const { legs: _drop, ...quote } = r.quote; r.quote = quote; }
+  return r;
 }
 
 export async function evaluate(p: Providers, store: Store, e: HoldingEvidence, ctx: { price: PriceObs | null; solPrice: bigint | null; lamports: bigint | null }): Promise<HoldingRecord> {
@@ -172,10 +181,12 @@ export async function runScan(store: Store, p: Providers, o: { id: string; trigg
         store.run('DELETE FROM lots WHERE wallet = ? AND mint = ?', e.wallet, e.mint);
         for (const l of e.lots) store.run('INSERT INTO lots VALUES (?, ?, ?, ?)', e.wallet, e.mint, l.id, pack(l));
       }
+      const fresh: HoldingRecord[] = [];
       for (const r of records) {
         const before = store.get('SELECT verdict, headline FROM decisions WHERE wallet = ? AND mint = ? ORDER BY id DESC LIMIT 1', r.wallet, r.mint);
         const { legs: _drop, ...quote } = r.quote ?? {};
         store.run('INSERT INTO decisions (job_id, wallet, mint, verdict, headline, body, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)', claim.id, r.wallet, r.mint, r.decision.verdict, r.decision.headline, pack({ ...r, quote: r.quote ? quote : null }), now);
+        if (r.decision.verdict === 'eligible' && before?.verdict !== 'eligible') fresh.push(r);
         if (!before || before.verdict !== r.decision.verdict || before.headline !== r.decision.headline)
           store.log(r.decision.verdict === 'eligible' ? 'opportunity' : 'abstained', `${r.symbol}: ${r.decision.headline}`, r.decision.explanation, `${r.wallet}/${r.mint}`, now);
       }
@@ -184,6 +195,8 @@ export async function runScan(store: Store, p: Providers, o: { id: string; trigg
         store.log('score', `${c.symbol}: ${{ right: 'I was right to hold back', cautious: 'I was too cautious', unclear: "I can't tell if I was right" }[c.outcome]}`, c.text, c.ref, now);
       store.run('INSERT OR REPLACE INTO notes VALUES (?, ?, ?)', claim.id, now, briefing(records, claim.missed));
       store.log('scan', o.trigger === 'automation' ? 'Scheduled check finished' : 'Check finished', `${summary.holdings} holdings checked, ${summary.eligible} worth reviewing.${claim.missed ? ` Caught up after ${claim.missed} missed ${claim.missed === 1 ? 'check' : 'checks'}.` : ''}`, claim.id, now);
+      // Checks you start yourself are already on your screen.
+      if (o.trigger === 'automation') queueMessages(store, claim.id, fresh, now);
     });
     return { claim, summary };
   } catch (e) {

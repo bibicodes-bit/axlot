@@ -11,15 +11,17 @@ import { SOL, USDC } from '../src/core/types.ts';
 import { briefing } from '../src/core/briefing.ts';
 import { Store, pack, unpack } from '../src/db.ts';
 import { TICK_MS, claimJob, heartbeat, scheduledKey } from '../src/jobs.ts';
+import { contact, isEmail, queueMessages, sendWaiting, setContact, week, weekText } from '../src/messages.ts';
 import { Refusal, buildAtomic, checkSigned, prepare, settle, submit } from '../src/proposals.ts';
 import { Deepgram } from '../src/providers/deepgram.ts';
 import { DEMO_WALLET, demoProviders, seedDemo } from '../src/providers/demo.ts';
+import { Resend } from '../src/providers/resend.ts';
 import { requestJson } from '../src/providers/http.ts';
 import { Jupiter, VIA_CONNECTOR, findJupiterGateway, parseLeg } from '../src/providers/jupiter.ts';
 import { GeckoHistory, parseCandle, parseDexScreener, parsePools } from '../src/providers/market.ts';
 import { SolanaRpc, VIA_HELIUS, VIA_PUBLIC, normalizeTransaction, restrictionOf } from '../src/providers/solana.ts';
 import { publicCheck, publicRecord, scoreboard, setPublic, trackRefusals } from '../src/record.ts';
-import { runScan } from '../src/scan.ts';
+import { runScan, whatIf } from '../src/scan.ts';
 import { quote, usd } from './helpers.ts';
 
 const demo = () => { const s = new Store(':memory:'); seedDemo(s); return s; };
@@ -274,7 +276,7 @@ test('refusals: repeats count once, and a later check scores them', async () => 
 test('storage: a database from before the record upgrades and stays private', () => {
   const dir = mkdtempSync(join(tmpdir(), 'axlot-')), file = join(dir, 'a.db');
   try {
-    const s = new Store(file); seedDemo(s); s.db.exec('DROP TABLE refusals; ALTER TABLE wallets DROP COLUMN public_since; PRAGMA user_version = 1'); s.close();
+    const s = new Store(file); seedDemo(s); s.db.exec('DROP TABLE stated_costs; DROP TABLE contact; DROP TABLE outbox; DROP TABLE refusals; ALTER TABLE wallets DROP COLUMN public_since; PRAGMA user_version = 1'); s.close();
     const t = new Store(file); assert.equal(t.wallets().length, 1); assert.equal(publicRecord(t), null); assert.equal(scoreboard(t, [DEMO_WALLET]).items.length, 0); t.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -389,4 +391,82 @@ test('check: a token bought with another token gets an estimated cost, a dead en
   assert.equal(good.lot.costUsd, usd('12')); assert.equal(good.lot.costConfidence, 'estimated'); assert.equal(good.asked, 1);
   const none = await run(() => null); assert.equal(none.lot.costUsd, null); assert.equal(none.asked, 1);
   const down = await run(() => { throw new Error('offline'); }); assert.equal(down.lot.costUsd, null); assert.equal(down.asked, 2);
+});
+test('stated cost: kept through later checks, tried out without saving, and removable', async () => {
+  const s = demo(), p = demoProviders(), moth = () => s.all('SELECT body FROM decisions ORDER BY id DESC LIMIT 5').map((r) => unpack(r.body)).find((r) => r.symbol === 'MOTH');
+  await runScan(s, p, { id: 'a', trigger: 'demo' });
+  const before = moth(); assert.equal(before.decision.headline, 'Arrived by transfer');
+  const cost = { raw: before.evidence.askRaw, usd: usd('900') };
+  const tried = await whatIf(s, p, before.evidence, cost);
+  assert.equal(tried.decision.verdict, 'eligible'); assert.equal(tried.evidence.level, 'stated');
+  assert.equal(s.statedCost(before.wallet, before.mint), null);
+  s.stateCost(before.wallet, before.mint, cost); await runScan(s, p, { id: 'b', trigger: 'demo' });
+  assert.equal(moth().decision.costUsd, usd('900')); assert.match(s.get("SELECT body FROM notes WHERE job_id = 'b'").body, /MOTH .*uses the cost you entered/);
+  // The re-check before a transaction uses the same number.
+  assert.ok('id' in await prepare({ name: 'demo', store: s, providers: p, rpc: null }, before.wallet, before.mint));
+  s.stateCost(before.wallet, before.mint, null); await runScan(s, p, { id: 'c', trigger: 'demo' });
+  assert.equal(moth().decision.verdict, 'insufficient_evidence');
+});
+test('note: several tokens that arrived by transfer share one line', async () => {
+  const s = demo(); await runScan(s, demoProviders(), { id: 'a', trigger: 'demo' });
+  const all = s.all('SELECT body FROM decisions').map((r) => unpack(r.body)), m = all.find((r) => r.symbol === 'MOTH');
+  const lines = briefing([...all, { ...m, symbol: 'OTHER' }]).split('\n');
+  assert.equal(lines.filter((l) => /arrived by transfer/.test(l)).length, 1); assert.match(lines.at(-1)!, /^2 tokens arrived by transfer/); assert.equal(lines.length, 6);
+});
+test('solana: a read is retried when the node asks for it, but sending is not', async () => {
+  let hits = 0;
+  const srv = createServer((_q, r) => { hits++; r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(hits % 2 ? { error: { code: -32019, message: 'Failed to query long-term storage; please try again' } } : { result: 7 })); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const rpc = new SolanaRpc(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, { gapMs: 0, backoffMs: 1 });
+  try { assert.equal(await rpc.slot(), 7); assert.equal(hits, 2); await assert.rejects(rpc.send('AA=='), /try again/); assert.equal(hits, 3); } finally { srv.close(); }
+});
+test('week: sums up only the last seven days of the wallets being watched', async () => {
+  const s = demo(); await runScan(s, demoProviders(), { id: 'a', trigger: 'demo' });
+  const w = week(s); assert.deepEqual([w.completed, w.failed, w.tokens, w.worth, w.right, w.cautious], [1, 0, 5, ['FJORD'], 2, 1]);
+  assert.equal(w.reasons.reduce((n, r) => n + r.tokens, 0), 3); assert.match(weekText(w), /I finished 1 check\. I looked at 5 tokens\.[\s\S]*FJORD[\s\S]*right 2, too cautious 1/);
+  const later = week(s, Date.now() + 8 * 86_400_000); assert.deepEqual([later.completed, later.tokens, later.right], [0, 0, 0]);
+  s.run('UPDATE wallets SET active = 0'); assert.equal(week(s).tokens, 0);
+});
+test('messages: off by default, one per token a day, scheduled checks only, and never the wallet address', async () => {
+  const s = demo(), p = demoProviders(), sent: any[] = [], mailer = { send: async (m: any) => { sent.push(m); } }, H = 3_600_000;
+  await runScan(s, p, { id: 'auto:0', trigger: 'automation' }); assert.equal(s.get('SELECT COUNT(*) n FROM outbox').n, 0);
+  setContact(s, { email: 'me@example.com', eligible: true, weekly: true }); s.run('DELETE FROM decisions');
+  await runScan(s, p, { id: 'm', trigger: 'manual' }); assert.equal(s.get('SELECT COUNT(*) n FROM outbox').n, 0);
+  s.run('DELETE FROM decisions'); await runScan(s, p, { id: 'auto:1', trigger: 'automation', now: Date.now() + H });
+  assert.deepEqual(await sendWaiting(s, mailer), { sent: 1, failed: 0 }); assert.deepEqual(await sendWaiting(s, mailer), { sent: 0, failed: 0 });
+  assert.equal(sent[0].subject, 'FJORD is worth your review'); assert.equal(sent[0].to, 'me@example.com'); assert.ok(!sent[0].text.includes(DEMO_WALLET)); assert.match(sent[0].text, /isn't tax advice/);
+  s.run('DELETE FROM decisions'); await runScan(s, p, { id: 'auto:2', trigger: 'automation', now: Date.now() + 2 * H }); assert.equal((await sendWaiting(s, mailer)).sent, 0);
+  // A hostile token name can't put a link in the message.
+  const bad = { ...unpack(s.get("SELECT body FROM decisions WHERE verdict = 'eligible'").body), symbol: 'claim https://evil.com/x', mint: 'OtherMint' };
+  queueMessages(s, 'x', [bad], Date.now()); await sendWaiting(s, mailer); assert.doesNotMatch(sent.at(-1).subject + sent.at(-1).text, /evil\.com|https?:/);
+  // Weekly, once, a week after it was turned on.
+  queueMessages(s, 'w0', [], Date.now() + 6 * 24 * H); assert.equal(s.get("SELECT COUNT(*) n FROM outbox WHERE kind = 'weekly'").n, 0);
+  const t = Date.now() + 7 * 24 * H + 1; queueMessages(s, 'w1', [], t); queueMessages(s, 'w2', [], t + H); assert.equal(s.get("SELECT COUNT(*) n FROM outbox WHERE kind = 'weekly'").n, 1);
+  assert.equal((await sendWaiting(s, mailer, t)).sent, 1); assert.equal(sent.at(-1).subject, 'Your week with Axlot');
+});
+test('messages: a failure stops after three tries, old alerts are dropped, and removing the address clears them', async () => {
+  const s = demo(), down = { send: async () => { throw new Error('Resend answered 500'); } }; await runScan(s, demoProviders(), { id: 'a', trigger: 'demo' });
+  const r = unpack(s.get("SELECT body FROM decisions WHERE verdict = 'eligible'").body); setContact(s, { email: 'me@example.com', eligible: true, weekly: false });
+  queueMessages(s, 'a', [r], Date.now()); for (let i = 0; i < 5; i++) await sendWaiting(s, down);
+  assert.equal(s.get('SELECT tries FROM outbox').tries, 3); assert.equal(s.get("SELECT COUNT(*) n FROM activity WHERE kind = 'message'").n, 1);
+  s.run('DELETE FROM outbox'); queueMessages(s, 'b', [r], Date.now() - 7 * 3_600_000); assert.deepEqual(await sendWaiting(s, down), { sent: 0, failed: 0 });
+  setContact(s, null); assert.equal(contact(s), null); assert.equal(s.get('SELECT COUNT(*) n FROM outbox').n, 0);
+  assert.ok(isEmail('a.b+c@mail.example.org')); for (const x of ['', 'a', 'a@b', 'a@b.co,c@d.co', 'a@b.co\nBcc: x@y.zz', '<a@b.co>', 5]) assert.ok(!isEmail(x));
+});
+test('resend: goes through the connector only, with a key that stops duplicates', async () => {
+  let got: any = null, code = 200;
+  const srv = createServer(async (q, r) => {
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    if (q.url === '/list') { r.end(JSON.stringify({ connections: [{ provider: 'jupiter', gateway_base_url: 'http://no' }, { provider: 'resend', gateway_base_url: `${base}/gw` }] })); return; }
+    let b = ''; for await (const c of q) b += c;
+    got = { url: q.url, auth: q.headers.authorization, key: q.headers['idempotency-key'], body: JSON.parse(b) }; r.statusCode = code; r.end('{"id":"1"}');
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const calls: any[] = [], m = new Resend({ listUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/list`, onCall: (c) => calls.push(c) }), mail = { key: 'k1', to: 'me@example.com', subject: 'S', text: 'T' };
+    assert.equal(await m.ready(), true); await m.send(mail);
+    assert.deepEqual([got.url, got.auth, got.key], ['/gw/emails', undefined, 'k1']); assert.deepEqual(got.body.to, ['me@example.com']); assert.equal(calls[0].status, 200);
+    code = 403; await assert.rejects(m.send(mail), /Resend answered 403/);
+  } finally { srv.close(); }
+  const none = new Resend({}); assert.equal(await none.ready(), false); await assert.rejects(none.send({ key: 'k', to: 'a@b.co', subject: '', text: '' }), /only works on a Fly.io Sprite/);
 });

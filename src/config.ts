@@ -15,6 +15,9 @@ export const config = {
   gatewayUrl: env.AXLOT_JUPITER_GATEWAY_URL,
   heliusUrl: env.AXLOT_HELIUS_GATEWAY_URL,
   deepgramUrl: env.AXLOT_DEEPGRAM_GATEWAY_URL,
+  resendUrl: env.AXLOT_RESEND_GATEWAY_URL,
+  /** Resend's shared sender can only write to the address on your own Resend account. */
+  mailFrom: env.AXLOT_MAIL_FROM,
   gatewayListUrl: onSprite ? 'http://sprite.internal/v1/gateway/list' : undefined,
 };
 export function bootId(): string {

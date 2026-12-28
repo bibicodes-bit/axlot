@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DEFAULT_SETTINGS } from './core/types.ts';
-import type { NormTx, Settings, UsdQuote } from './core/types.ts';
+import type { NormTx, Settings, StatedCost, UsdQuote } from './core/types.ts';
 
 const MIGRATIONS = [`
 CREATE TABLE wallets (address TEXT PRIMARY KEY, label TEXT NOT NULL, added_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
@@ -26,6 +26,10 @@ CREATE TABLE boots (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, process TEXT NO
 ALTER TABLE wallets ADD COLUMN public_since INTEGER;
 CREATE TABLE refusals (id INTEGER PRIMARY KEY, wallet TEXT NOT NULL, mint TEXT NOT NULL, cause TEXT NOT NULL, opened_at INTEGER NOT NULL, opened_job TEXT NOT NULL, body TEXT NOT NULL, ongoing INTEGER NOT NULL DEFAULT 1, outcome TEXT, closed_at INTEGER, closed_job TEXT, result TEXT);
 CREATE UNIQUE INDEX one_open_refusal ON refusals (wallet, mint, cause) WHERE outcome IS NULL;
+`, `
+CREATE TABLE stated_costs (wallet TEXT NOT NULL, mint TEXT NOT NULL, body TEXT NOT NULL, stated_at INTEGER NOT NULL, PRIMARY KEY (wallet, mint));
+CREATE TABLE contact (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+CREATE TABLE outbox (key TEXT PRIMARY KEY, kind TEXT NOT NULL, refs TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER, error TEXT);
 `];
 
 // BigInts are stored as tagged strings, so amounts survive storage exactly.
@@ -38,7 +42,7 @@ export class Store {
     this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
     this.tx(() => {
       const v = Number(this.get('PRAGMA user_version')!.user_version);
       if (v > MIGRATIONS.length) throw new Error('This database was written by a newer version of Axlot');
@@ -72,6 +76,15 @@ export class Store {
     if (!label || [...label].length > 30 || !this.get('SELECT 1 FROM wallets WHERE active = 1 AND address = ?', address)) return false;
     this.run('UPDATE wallets SET label = ? WHERE address = ?', label, address);
     return true;
+  }
+  /** What the owner says they paid. Only ever set by the owner, on the private page. */
+  statedCost(wallet: string, mint: string): StatedCost | null {
+    const r = this.get('SELECT body FROM stated_costs WHERE wallet = ? AND mint = ?', wallet, mint);
+    return r ? unpack(r.body) : null;
+  }
+  stateCost(wallet: string, mint: string, cost: StatedCost | null) {
+    if (cost) this.run('INSERT OR REPLACE INTO stated_costs VALUES (?, ?, ?, ?)', wallet, mint, pack(cost), Date.now());
+    else this.run('DELETE FROM stated_costs WHERE wallet = ? AND mint = ?', wallet, mint);
   }
   transactions(wallet: string): NormTx[] { return this.all('SELECT tx FROM signatures WHERE wallet = ? AND tx IS NOT NULL ORDER BY slot', wallet).map((r) => unpack(r.tx)); }
   historyPrice(mint: string, minute: number): UsdQuote | null {

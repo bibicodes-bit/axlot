@@ -37,6 +37,8 @@ Axlot finds it within ten minutes, or at the next check. If Helius stops answeri
 
 **Deepgram** (for spoken notes). Choose **Deepgram**, paste your key, and give it the same Sprite access.
 
+**Resend** (for messages, optional). Choose **Resend**, paste a key that can only send, and give it the same Sprite access. Then save your address under **Settings** on the private page and press **Send a test**. Until you verify a domain with Resend, it can only write to the address on your own Resend account. After that, set `AXLOT_MAIL_FROM` to send from your domain.
+
 A new connector can't be used by any Sprite until its access policy is saved.
 
 ```sh

@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { ONE, parseDecimal, parseJsonExact, rawToDecimal, toDecimal, usdValue } from '../src/core/decimal.ts';
 import { decide, worthQuoting } from '../src/core/decision.ts';
 import { reason } from '../src/core/briefing.ts';
-import { classify } from '../src/core/ledger.ts';
+import { classify, withStated } from '../src/core/ledger.ts';
 import { DEFAULT_SETTINGS } from '../src/core/types.ts';
+import type { HoldingEvidence } from '../src/core/types.ts';
 import { Chain, M, NOW, SOL, TKN, USDC, W, W2, base, evidence, market, price, quote, usd } from './helpers.ts';
 
 test('decimals: parsing, rounding and JSON numbers are exact', () => {
@@ -158,4 +159,76 @@ test('decision: a gain is never a harvest, and no quote is spent on it', () => {
 test('wording: no decision text claims a tax benefit', () => {
   const texts = [quote(), null].map((q) => decide({ ...base, evidence: evidence(), price: price(), market: market(), quote: q }).explanation).join(' ');
   assert.doesNotMatch(texts, /tax sav|deductib|tax benefit/i);
+});
+
+const received = (c: Chain, n: bigint) => c.add([c.delta(TKN, n)], { swapProgram: null });
+const full = (e: HoldingEvidence, p = '1') => decide({ ...base, evidence: e, price: price(p), market: market(p), quote: quote({ inRaw: e.balanceRaw }) });
+
+test('arrived by transfer: says so, and asks only when cost is the one thing missing', () => {
+  const c = new Chain(); received(c, 1000n * M);
+  const [e] = c.ledger();
+  assert.equal(e!.arrived, 'all'); assert.equal(e!.askRaw, 1000n * M); assert.equal(e!.costUsd, null);
+  const d = full(e!); assert.equal(d.verdict, 'insufficient_evidence'); assert.equal(d.headline, 'Arrived by transfer'); assert.equal(d.lossUsd, null);
+  assert.match(reason({ symbol: 'TKN', decision: d, evidence: e! }), /arrived by transfer/);
+  // Some bought, some sent: only the unexplained part is asked about.
+  const p = new Chain(); p.buy(400n * M, 800n * M); received(p, 600n * M);
+  assert.equal(p.ledger()[0]!.arrived, 'part'); assert.equal(p.ledger()[0]!.askRaw, 600n * M);
+  // If the history doesn't add up, the question covers the whole balance, and it isn't called a transfer.
+  const gap = c.ledger({ balance: 1500n * M })[0]!; assert.equal(gap.askRaw, 1500n * M); assert.equal(gap.arrived, null); assert.equal(full(gap).headline, 'Purchase history is incomplete');
+  // An unsafe token is a different problem, which a number can't fix.
+  assert.equal(c.ledger({ restriction: 'rules' })[0]!.askRaw, null);
+  const old = new Chain(); old.bal.set(`${W}:${TKN}`, 10n * M); received(old, 5n * M);
+  assert.equal(old.ledger()[0]!.askRaw, 15n * M); assert.equal(old.ledger()[0]!.arrived, null);
+  const known = new Chain(); known.buy(10n * M, 10n * M); assert.equal(known.ledger()[0]!.askRaw, null); assert.equal(known.ledger()[0]!.arrived, null);
+});
+test('stated cost: used exactly, always labelled, and never called proven', () => {
+  const c = new Chain(); c.buy(400n * M, 800n * M); received(c, 100n * M); received(c, 200n * M); received(c, 300n * M);
+  const s = { raw: 600n * M, usd: usd('1000.01') }, e = withStated(c.ledger()[0]!, s);
+  assert.equal(e.level, 'stated'); assert.equal(e.costUsd, usd('1800.01')); // nothing lost to rounding
+  assert.deepEqual(e.lots.map((l) => l.costConfidence), ['verified', 'stated', 'stated', 'stated']);
+  assert.ok(e.issues.some((i) => i.code === 'stated_cost' && !i.blocking));
+  const d = full(e);
+  assert.equal(d.verdict, 'eligible'); assert.equal(d.headline, 'Worth reviewing, by your number'); assert.match(d.explanation, /can't verify/); assert.doesNotMatch(d.explanation, /purchase history is complete/);
+  assert.match(d.rules.find((r) => r.id === 'history')!.actual, /not proven/);
+  assert.match(reason({ symbol: 'TKN', decision: d, evidence: e }), /uses the cost you entered/);
+  // Changing the number starts again from the same amount, not on top of the old one.
+  const again = withStated(e, { raw: 600n * M, usd: usd('10') }); assert.equal(again.costUsd, usd('810')); assert.equal(again.issues.length, e.issues.length);
+  assert.deepEqual(withStated(c.ledger()[0]!, null), c.ledger()[0]);
+});
+test('stated cost: set aside when the amount changes, and never beats the other checks', () => {
+  const c = new Chain(); received(c, 1000n * M); const s = { raw: 1000n * M, usd: usd('2000') };
+  assert.equal(withStated(c.ledger()[0]!, s).costUsd, usd('2000'));
+  received(c, M);
+  const e = withStated(c.ledger()[0]!, s); assert.equal(e.costUsd, null); assert.equal(e.level, 'incomplete');
+  assert.match(full(e).explanation, /amount has changed/);
+  const d = new Chain(); received(d, 1000n * M);
+  const ok = withStated(d.ledger()[0]!, s);
+  assert.equal(decide({ ...base, evidence: ok, price: price('1'), market: market('1.2'), quote: null }).headline, 'Price sources disagree');
+  assert.equal(withStated(d.ledger({ balance: 5n })[0]!, s).costUsd, null);
+});
+test('stated cost: zero means no loss, not an error', () => {
+  const c = new Chain(); received(c, 1000n * M);
+  const d = decide({ ...base, evidence: withStated(c.ledger()[0]!, { raw: 1000n * M, usd: 0n }), price: price(), market: market(), quote: null });
+  assert.equal(d.verdict, 'not_eligible'); assert.equal(d.headline, 'No loss to harvest'); assert.equal(d.lossUsd, usd('-1000'));
+});
+test('stated cost: covers a balance whose history is unfinished, until the real cost is proven', () => {
+  const c = new Chain(); c.buy(100n * M, 300n * M); const s = { raw: 1000n * M, usd: usd('2000') };
+  const e = withStated(c.ledger({ balance: 1000n * M })[0]!, s);
+  assert.equal(e.level, 'stated'); assert.equal(e.costUsd, usd('2000')); assert.equal(e.lots.length, 1); assert.ok(e.issues.every((i) => !i.blocking));
+  assert.equal(full(e).verdict, 'eligible'); assert.equal(withStated(e, { ...s, usd: usd('5') }).costUsd, usd('5'));
+  c.buy(900n * M, 900n * M);
+  const proven = withStated(c.ledger()[0]!, s); assert.equal(proven.level, 'verified'); assert.equal(proven.costUsd, usd('1200'));
+});
+test('change my mind: gives the figure that would satisfy each check, and meeting it does', () => {
+  const at = (o: object) => decide({ ...base, evidence: evidence(), price: price(), market: market(), quote: quote(), ...o });
+  assert.deepEqual(at({}).change, []);
+  assert.match(at({ market: market('1.2') }).change![0]!, /within 3\.00% of each other\. They're 20\.00% apart now/);
+  // Up on cost of $2 a token: the price named must turn the loss checks around.
+  const up = at({ price: price('2.5'), market: market('2.5'), quote: null }).change!; assert.equal(up.length, 1); assert.match(up[0]!, /falls to about \$1\.80\. It's \$2\.50 now, so there's no loss/);
+  const met = at({ price: price('1.8'), market: market('1.8'), quote: null }); assert.ok(['loss_pct', 'loss_usd'].every((id) => met.rules.find((r) => r.id === id)!.status === 'pass'));
+  assert.match(at({ evidence: evidence({ costUsd: usd('10') }), price: price('0.005'), market: market('0.005'), quote: null }).change![0]!, /paid too little/);
+  const dear = at({ quote: quote({ sellOut: 700n * M, back: 690n * M }) }); assert.equal(dear.headline, 'Costs outweigh the benefit'); assert.match(dear.change![0]!, /at most \$250\.00\. It could cost \$\d+\.\d\d now/);
+  const c = new Chain(); received(c, 1000n * M); assert.deepEqual(full(c.ledger()[0]!).change, ["You tell me what you paid. I can't find a purchase for it."]);
+  assert.match(at({ evidence: evidence({ level: 'unsupported', costUsd: null, issues: [{ code: 'token_2022', blocking: true, message: 'x' }] }) }).change![0]!, /^Nothing for now/);
+  assert.match(at({ walletLamports: 1n }).change![0]!, /enough SOL/);
 });

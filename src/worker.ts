@@ -6,6 +6,7 @@ import { openDemo, openLive } from './app.ts';
 import { bootId, config, onSprite } from './config.ts';
 import { scheduledKey } from './jobs.ts';
 import { seedDemo } from './providers/demo.ts';
+import { sendWaiting } from './messages.ts';
 import { settle } from './proposals.ts';
 import { runScan } from './scan.ts';
 
@@ -19,6 +20,9 @@ if (cmd === 'scan') {
   await settle(live).catch((e) => out({ event: 'settle_failed', error: String(e.message) }));
   const r = await runScan(live.store, live.providers, { id: auto ? scheduledKey(Date.now()) : `manual:${randomUUID()}`, trigger: auto ? 'automation' : 'manual' });
   out({ event: 'scan', ...r });
+  // Without the connector there is nobody to hand them to, so they wait.
+  const mail = (await live.mailer.ready()) ? await sendWaiting(live.store, live.mailer) : { sent: 0, failed: 0 };
+  if (mail.sent || mail.failed) out({ event: 'messages', ...mail });
   live.store.run('DELETE FROM decisions WHERE decided_at < ?', Date.now() - 30 * 86_400_000);
   let newest = 0;
   try { for (const f of readdirSync(join(config.dataDir, 'backups'))) newest = Math.max(newest, statSync(join(config.dataDir, 'backups', f)).mtimeMs); } catch { /* none yet */ }
